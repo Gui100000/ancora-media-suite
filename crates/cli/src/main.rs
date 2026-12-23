@@ -59,9 +59,30 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("tools") => {
+            for st in core_media::tools::detect_all(&core_media::tools::ToolConfig::default()) {
+                match &st.version {
+                    Some(v) => println!("{}\tOK\t{}", st.tool.name(), v),
+                    None => println!("{}\tMANCANTE\t{}", st.tool.name(), st.missing_hint()),
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Some("thumb") if args.len() == 2 => {
+            let cache = std::env::temp_dir().join("ancora-media-suite-cache");
+            run(
+                core_media::thumb::hover_strip(Path::new(&args[1]), 320, &cache).map(|strip| {
+                    strip
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }),
+            )
+        }
         _ => {
             eprintln!(
-                "uso: ancora-cli inspect|convert <file> <remux|av1|social>|clean <file>|scan <dir>"
+                "uso: ancora-cli inspect|convert <file> <remux|av1|social>|clean <file>|scan <dir>|tools|thumb <file>"
             );
             ExitCode::FAILURE
         }

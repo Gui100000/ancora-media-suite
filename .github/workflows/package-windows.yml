@@ -16,7 +16,7 @@ env:
   FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-22-12-44/ffmpeg-n9.1-55-g7b14643730-win64-gpl-9.1.zip
   FFMPEG_SHA256: 09f222b108e971bc9da1b045fb288b42067df26727a74ca68e6897b4a14357bd
   # ExifTool 13.70 64-bit, distribuzione ufficiale Phil Harvey (SourceForge).
-  EXIFTOOL_URL: https://downloads.sourceforge.net/project/exiftool/exiftool-13.70_64.zip
+  EXIFTOOL_URL: https://exiftool.org/exiftool-13.70_64.zip
   EXIFTOOL_SHA256: e57d6ad01bbfe958f42fecdf9d5ff9aaa8ab6307910fc7a9fef0a34454fabd77
 jobs:
   package:
@@ -30,8 +30,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest $env:FFMPEG_URL -OutFile ffmpeg.zip
-          Invoke-WebRequest $env:EXIFTOOL_URL -OutFile exiftool.zip
+          curl.exe -L --fail --retry 3 -o ffmpeg.zip $env:FFMPEG_URL
+          if ($LASTEXITCODE -ne 0) { throw 'download FFmpeg fallito' }
+          curl.exe -L --fail --retry 3 -o exiftool.zip $env:EXIFTOOL_URL
+          if ($LASTEXITCODE -ne 0) { throw 'download ExifTool fallito' }
           foreach ($pair in @(@('ffmpeg.zip', $env:FFMPEG_SHA256), @('exiftool.zip', $env:EXIFTOOL_SHA256))) {
             $hash = (Get-FileHash $pair[0] -Algorithm SHA256).Hash.ToLower()
             if ($hash -ne $pair[1]) { throw "SHA-256 mismatch $($pair[0]): $hash != $($pair[1])" }

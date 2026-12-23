@@ -6,6 +6,10 @@ use std::process::Command;
 
 use serde::Deserialize;
 
+pub mod convert;
+pub mod metafix;
+pub mod scan;
+
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
     #[error("strumento esterno non trovato: {0}")]

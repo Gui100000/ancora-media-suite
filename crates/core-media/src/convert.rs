@@ -138,13 +138,27 @@ pub fn convert_spec(
             stderr: "output coincide con input".into(),
         });
     }
+    // Garanzia del core, indipendente dalla versione FFmpeg: senza
+    // conferma esplicita un output esistente non viene sovrascritto.
+    // (FFmpeg datati ignorano -n se non e' tra le opzioni globali.)
+    if !overwrite && out.exists() {
+        return Err(MediaError::Probe {
+            path: input.display().to_string(),
+            stderr: format!(
+                "output gia' esistente, sovrascrittura non confermata: {}",
+                out.display()
+            ),
+        });
+    }
     let mut cmd = Command::new(crate::tools::resolve(crate::tools::Tool::Ffmpeg));
     // +genpts: contenitori senza timestamp (es. AVI con AAC) altrimenti
     // falliscono in remux verso Matroska ("unknown timestamp").
-    cmd.args(["-v", "error", "-fflags", "+genpts", "-i"])
+    // -y/-n sono opzioni globali: vanno prima di -i.
+    cmd.args(["-v", "error", if overwrite { "-y" } else { "-n" }])
+        .args(["-fflags", "+genpts", "-i"])
         .arg(input)
-        .args(&spec.ffmpeg_args);
-    cmd.arg(if overwrite { "-y" } else { "-n" }).arg(&out);
+        .args(&spec.ffmpeg_args)
+        .arg(&out);
     let res = cmd.output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             MediaError::ToolMissing("ffmpeg".into())
@@ -166,6 +180,20 @@ pub fn convert_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_esistente_rifiutato_senza_conferma() {
+        let dir = std::env::temp_dir().join(format!("ancora-convert-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("clip.mp4");
+        std::fs::write(&input, b"x").unwrap();
+        std::fs::write(dir.join("clip.mkv"), b"esistente").unwrap();
+        let err = convert(&input, Preset::Remux, None, false).unwrap_err();
+        assert!(err.to_string().contains("sovrascrittura non confermata"));
+        assert_eq!(std::fs::read(dir.join("clip.mkv")).unwrap(), b"esistente");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn preset_args_e_output() {

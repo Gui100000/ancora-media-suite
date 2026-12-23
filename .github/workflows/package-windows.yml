@@ -11,6 +11,10 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: write
+  # Attestazione provenance SLSA L2 keyless (Sigstore) sullo zip:
+  # prova origine repo/commit/workflow, non sicurezza del contenuto.
+  id-token: write
+  attestations: write
 env:
   # FFmpeg 9.1 (n9.1-55-g7b14643730) win64 GPL static, build BtbN/FFmpeg-Builds
   # (fonte indicata da ffmpeg.org). GPL perche' la variante LGPL non ha
@@ -102,6 +106,10 @@ jobs:
       - name: Zip
         shell: pwsh
         run: Compress-Archive -Path dist/ancora-media-suite -DestinationPath ancora-media-suite-windows-x64.zip
+      - name: Attestazione provenance zip (SLSA L2)
+        uses: actions/attest-build-provenance@9d57eef8c06cd9d6b433effeeb7a6a77b3ff94ad # main 2026-08-21
+        with:
+          subject-path: ancora-media-suite-windows-x64.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ancora-media-suite-windows-x64

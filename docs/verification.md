@@ -93,3 +93,12 @@ Verifica via API GitHub 2026-12-23 (stelle, nascita, ultimo push, licenza):
 | actions/upload-artifact v4 | 4.286 | 2019-06-18 | 2026-10-07 | MIT | Artifact screenshot/pacchetto |
 | dtolnay/rust-toolchain | 1.619 | 2020-05-02 | 2026-12-10 | MIT | Toolchain Rust |
 Aggiornamenti azioni e crate: Dependabot settimanale raggruppato.
+
+## Audit ricerca 2026-12-23 (docs/research-2026-12-23.md)
+Adozioni immediate, verificate via API GitHub 2026-12-23:
+| Azione | Stelle | Nata | Ultimo push | Licenza | Uso |
+|---|---|---|---|---|---|
+| zizmorcore/zizmor-action | 192 | 2025-05-18 | 2026-12-14 | MIT | Sicurezza workflow, gate reale |
+| rhysd/actionlint | 4.505 | 2021-05-25 | 2026-07-16 | MIT | Correttezza workflow, binario v1.7.12 |
+| actions/attest-build-provenance | 1.068 | 2024-02-20 | 2026-08-21 | MIT | Provenance SLSA L2 zip Windows |
+Nessuna dipendenza runtime nuova, nessun MCP/skill globale installato.

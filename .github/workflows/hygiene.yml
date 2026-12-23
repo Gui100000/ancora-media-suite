@@ -1,0 +1,32 @@
+name: Hygiene
+# Audit sicurezza e correttezza dei workflow stessi: zizmor (sicurezza)
+# e actionlint (sintassi/espressioni/shellcheck). Gate reale: niente
+# advanced-security, i findings fanno fallire il job.
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: hygiene-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  workflows:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: zizmor (sicurezza workflow)
+        uses: zizmorcore/zizmor-action@3fad594c7b9a736b2a222eb753c7167a64c6b04b # main 2026-12-14
+        with:
+          advanced-security: false
+          online-audits: false
+      - name: actionlint (correttezza workflow)
+        shell: bash
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+        run: |
+          set -euo pipefail
+          curl -fsSL -o actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          tar -xzf actionlint.tar.gz actionlint
+          ./actionlint -color

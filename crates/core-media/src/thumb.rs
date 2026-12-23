@@ -51,7 +51,7 @@ pub fn thumbnail(
     let duration = probe(path)?.duration_secs().unwrap_or(0.0);
     let at = (duration * percent).max(0.0);
     std::fs::create_dir_all(cache_dir)?;
-    let res = Command::new("ffmpeg")
+    let res = Command::new(crate::tools::resolve(crate::tools::Tool::Ffmpeg))
         .args(["-v", "error", "-ss", &format!("{at:.3}"), "-i"])
         .arg(path)
         .args([

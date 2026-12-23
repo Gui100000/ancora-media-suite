@@ -62,7 +62,7 @@ impl ProbeResult {
 /// Ispeziona un file media tramite ffprobe (sidecar). `ffprobe` risolvibile
 /// da PATH o da percorso esplicito gestito dal Tool Manager.
 pub fn probe(path: &Path) -> Result<ProbeResult, MediaError> {
-    let out = Command::new("ffprobe")
+    let out = Command::new(crate::tools::resolve(crate::tools::Tool::Ffprobe))
         .args([
             "-v",
             "error",

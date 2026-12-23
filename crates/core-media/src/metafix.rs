@@ -18,7 +18,7 @@ pub fn backup_path(path: &Path) -> PathBuf {
 pub fn social_clean(path: &Path) -> Result<PathBuf, MediaError> {
     let backup = backup_path(path);
     std::fs::copy(path, &backup)?;
-    let res = Command::new("exiftool")
+    let res = Command::new(crate::tools::resolve(crate::tools::Tool::Exiftool))
         .args([
             "-overwrite_original",
             "-GPS*=",

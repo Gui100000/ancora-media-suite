@@ -138,7 +138,7 @@ pub fn convert_spec(
             stderr: "output coincide con input".into(),
         });
     }
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(crate::tools::resolve(crate::tools::Tool::Ffmpeg));
     cmd.args(["-v", "error", "-i"])
         .arg(input)
         .args(&spec.ffmpeg_args);

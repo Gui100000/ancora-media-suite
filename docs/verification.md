@@ -48,3 +48,19 @@ Build Windows reale via GitHub Actions `windows-latest`.
 |---|---|---|---|---|---|
 | eframe/egui | =0.38.1 | 30,3M / 38,4M | 2021 / 2020 | 2026-12-15 | MIT OR Apache-2.0 |
 | image (solo jpeg/png) | =0.25.10 | 308,7M | 2014 | 2026-03-10 | MIT OR Apache-2.0 |
+
+## Sidecar Windows pinnati per packaging (verificati 2026-12-23)
+| Strumento | Versione/build | Fonte ufficiale | SHA-256 | Licenza |
+|---|---|---|---|---|
+| FFmpeg/ffprobe | n9.1-55-g7b14643730 win64 GPL static | FFmpeg-Builds (BtbN), release `autobuild-2026-12-22-12-44`, indicata da ffmpeg.org | `09f222b108e971bc9da1b045fb288b42067df26727a74ca68e6897b4a14357bd` (checksums.sha256 della release) | GPL-3.0-or-later, sidecar separato |
+| ExifTool | 13.70 64-bit | exiftool.org via SourceForge | `e57d6ad01bbfe958f42fecdf9d5ff9aaa8ab6307910fc7a9fef0a34454fabd77` (exiftool.org/checksums-13.70.txt) | Artistic-1.0/GPL |
+
+Scelte: variante LGPL di FFmpeg esiste ma senza libx264 il preset social
+H.264 non funzionerebbe; gyan.dev essentials (GPLv3, hash pubblicati) non ha
+libsvtav1 (solo nella full .7z), quindi preset AV1 rotto. FFmpeg-Builds GPL
+ha libx264+libsvtav1+libopus in un unico zip; CI verifica hash, assenza di
+`--enable-nonfree` ed encoder richiesti. Retention FFmpeg-Builds: 14 build
+giornaliere + mensili 2 anni; pin scaduto = workflow rosso esplicito, da
+ri-pinnare. Dettaglio e sorgenti in `packaging/THIRD-PARTY.md`.
+Nessuna nuova dipendenza Rust in questo passo (serde/serde_json/thiserror
+gia' in workspace).

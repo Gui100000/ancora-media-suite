@@ -2,7 +2,7 @@
 //! exiftool) da percorso configurato o PATH, con versione. Nessun download
 //! automatico in v0.1: errore chiaro con istruzioni se assenti.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +70,32 @@ impl ToolConfig {
     }
 }
 
+/// Candidati sidecar impacchettati accanto all'eseguibile, in ordine:
+/// `<exe>/tools/<nome>`, `<exe>/<nome>` (con `.exe` su Windows).
+pub fn bundled_candidates(exe_dir: &Path, tool: Tool) -> Vec<PathBuf> {
+    let file = if cfg!(windows) {
+        format!("{}.exe", tool.name())
+    } else {
+        tool.name().to_string()
+    };
+    vec![exe_dir.join("tools").join(&file), exe_dir.join(&file)]
+}
+
+/// Risolve il programma da eseguire: sidecar impacchettato se presente
+/// accanto all'eseguibile, altrimenti nome nudo (ricerca nel PATH).
+pub fn resolve(tool: Tool) -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for candidate in bundled_candidates(dir, tool) {
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from(tool.name())
+}
+
 fn probe_version(program: &std::ffi::OsStr, tool: Tool) -> Option<String> {
     let out = Command::new(program)
         .args(tool.version_args())
@@ -93,10 +119,11 @@ pub fn detect(tool: Tool, config: &ToolConfig) -> ToolStatus {
             version,
         };
     }
-    let version = probe_version(std::ffi::OsStr::new(tool.name()), tool);
+    let program = resolve(tool);
+    let version = probe_version(program.as_os_str(), tool);
     ToolStatus {
         tool,
-        path: version.as_ref().map(|_| PathBuf::from(tool.name())),
+        path: version.as_ref().map(|_| program),
         version,
     }
 }
@@ -124,5 +151,26 @@ mod tests {
     fn detect_all_copre_tre_strumenti() {
         let all = detect_all(&ToolConfig::default());
         assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn candidati_sidecar_impacchettati() {
+        let dir = Path::new("/app");
+        let c = bundled_candidates(dir, Tool::Ffmpeg);
+        assert_eq!(c.len(), 2);
+        assert!(c[0].ends_with(if cfg!(windows) {
+            "tools/ffmpeg.exe"
+        } else {
+            "tools/ffmpeg"
+        }));
+        // Senza sidecar accanto all'eseguibile si ricade sul PATH.
+        assert_eq!(
+            resolve(Tool::Ffmpeg).file_name().unwrap(),
+            if cfg!(windows) {
+                "ffmpeg.exe"
+            } else {
+                "ffmpeg"
+            }
+        );
     }
 }

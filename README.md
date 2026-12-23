@@ -12,13 +12,18 @@ Fatto e verificato in locale:
   MetaFix Social Clean con backup, scansione asset ricorsiva,
   thumbnail e hover-strip con cache su disco, Tool Manager (rilevamento
   ffmpeg/ffprobe/exiftool con versioni)
-- `ancora-cli`: comandi `inspect`, `convert`, `clean`, `scan`, `tools`, `thumb`
-- `app-desktop`: asset browser egui/eframe sopra il core (griglia + thumbnail)
-- CI GitHub Actions: test Windows + Ubuntu, check Android del core
-
-Da fare per chiudere la v0.1: packaging Windows con Tool Manager che scarica
-i sidecar pinnati con hash, hover-preview animata nella UI, preset/manifest
-esportabili, validazione su file reali.
+- `ancora-cli`: comandi `inspect`, `convert` (preset integrati o file JSON),
+  `clean`, `scan`, `tools`, `thumb`, `preset list|export|import`,
+  `manifest export|import`
+- preset di conversione e manifest progetto esportabili come JSON con schema
+  versionato e validazione (import preset = fonte fidata: gli argomenti
+  FFmpeg vengono eseguiti localmente)
+- `app-desktop`: asset browser egui/eframe sopra il core (griglia, thumbnail,
+  hover-preview animata dai frame hover-strip del core)
+- sidecar risolti anche da `tools/` accanto all'eseguibile (layout pacchetto)
+- CI GitHub Actions: test Windows + Ubuntu, check Android del core;
+  workflow `Package Windows` con sidecar pinnati e SHA-256 verificato
+  (artifact su avvio manuale, release solo su tag `v*`)
 
 ## Comandi
 
@@ -26,14 +31,18 @@ esportabili, validazione su file reali.
 cargo run -p ancora-cli -- tools
 cargo run -p ancora-cli -- scan <cartella>
 cargo run -p ancora-cli -- inspect <file>
-cargo run -p ancora-cli -- convert <file> remux|av1|social
+cargo run -p ancora-cli -- convert <file> remux|av1|social|preset.json
+cargo run -p ancora-cli -- preset list
+cargo run -p ancora-cli -- preset export social social.json
+cargo run -p ancora-cli -- manifest export <cartella> progetto.json
+cargo run -p ancora-cli -- manifest import progetto.json
 cargo run -p ancora-cli -- clean <file>
 cargo run -p ancora-cli -- thumb <file>
 cargo run -p app-desktop
 ```
 
-Requisiti: Rust stable, FFmpeg/ffprobe ed ExifTool nel PATH (sidecar esterni,
-mai linkati). Vedi `docs/verification.md` per la verifica critica del piano
+Requisiti: Rust stable, FFmpeg/ffprobe ed ExifTool nel PATH oppure in
+`tools/` accanto all'eseguibile (sidecar esterni, mai linkati). Vedi `docs/verification.md` per la verifica critica del piano
 originale e `docs/adr/` per le decisioni architetturali.
 
 Licenza: Apache-2.0 OR MIT.

@@ -1,0 +1,94 @@
+name: Package Windows
+# Packaging v0.1: build release Windows + sidecar pinnati con verifica
+# SHA-256 obbligatoria. workflow_dispatch produce solo un artifact CI;
+# la release pubblica si crea solo su tag v* (decisione esplicita).
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+env:
+  # FFmpeg 9.1 (n9.1-55-g7b14643730) win64 GPL static, build BtbN/FFmpeg-Builds
+  # (fonte indicata da ffmpeg.org). GPL perche' la variante LGPL non ha
+  # libx264 e il preset social H.264 non funzionerebbe; sidecar separato,
+  # mai linkato. Vedi packaging/THIRD-PARTY.md.
+  FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-22-12-44/ffmpeg-n9.1-55-g7b14643730-win64-gpl-9.1.zip
+  FFMPEG_SHA256: 09f222b108e971bc9da1b045fb288b42067df26727a74ca68e6897b4a14357bd
+  # ExifTool 13.70 64-bit, distribuzione ufficiale Phil Harvey (SourceForge).
+  EXIFTOOL_URL: https://sourceforge.net/projects/exiftool/files/exiftool-13.70_64.zip/download
+  EXIFTOOL_SHA256: e57d6ad01bbfe958f42fecdf9d5ff9aaa8ab6307910fc7a9fef0a34454fabd77
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release (CLI + asset browser)
+        run: cargo build --release --workspace
+      - name: Scarica sidecar pinnati e verifica SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest $env:FFMPEG_URL -OutFile ffmpeg.zip
+          Invoke-WebRequest $env:EXIFTOOL_URL -OutFile exiftool.zip
+          foreach ($pair in @(@('ffmpeg.zip', $env:FFMPEG_SHA256), @('exiftool.zip', $env:EXIFTOOL_SHA256))) {
+            $hash = (Get-FileHash $pair[0] -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $pair[1]) { throw "SHA-256 mismatch $($pair[0]): $hash != $($pair[1])" }
+            Write-Host "$($pair[0]) SHA-256 OK"
+          }
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-pkg
+          Expand-Archive exiftool.zip -DestinationPath exiftool-pkg
+      - name: Assembla pacchetto
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = 'dist/ancora-media-suite'
+          New-Item -ItemType Directory -Force "$dist/tools", "$dist/licenses" | Out-Null
+          Copy-Item target/release/ancora-cli.exe, target/release/app-desktop.exe $dist
+          $ffbin = Get-ChildItem ffmpeg-pkg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $ffbin) { throw 'ffmpeg.exe non trovato nel pacchetto' }
+          Copy-Item "$($ffbin.DirectoryName)/ffmpeg.exe", "$($ffbin.DirectoryName)/ffprobe.exe" "$dist/tools"
+          $fflicense = Get-ChildItem ffmpeg-pkg -Recurse -Filter LICENSE.txt | Select-Object -First 1
+          if ($fflicense) { Copy-Item $fflicense.FullName "$dist/licenses/FFmpeg-LICENSE.txt" }
+          $et = Get-ChildItem exiftool-pkg -Recurse -Filter 'exiftool(-k).exe' | Select-Object -First 1
+          if (-not $et) { throw 'exiftool(-k).exe non trovato nel pacchetto' }
+          Copy-Item $et.FullName "$dist/tools/exiftool.exe"
+          Copy-Item "$($et.DirectoryName)/exiftool_files" "$dist/tools/exiftool_files" -Recurse
+          Copy-Item LICENSE-APACHE, LICENSE-MIT "$dist/licenses"
+          Copy-Item packaging/THIRD-PARTY.md, README.md $dist
+      - name: Smoke test pacchetto (sidecar impacchettati, encoder richiesti)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = 'dist/ancora-media-suite'
+          $version = & "$dist/tools/ffmpeg.exe" -version | Out-String
+          Write-Host ($version -split "`n")[0]
+          if ($version -match 'enable-nonfree') { throw 'build FFmpeg --enable-nonfree: rifiutata' }
+          $encoders = & "$dist/tools/ffmpeg.exe" -hide_banner -encoders | Out-String
+          foreach ($enc in 'libx264', 'libsvtav1', 'libopus') {
+            if ($encoders -notmatch $enc) { throw "encoder mancante: $enc" }
+          }
+          & "$dist/tools/exiftool.exe" -ver
+          # La CLI deve risolvere i sidecar da tools/ senza PATH.
+          $tools = & "$dist/ancora-cli.exe" tools | Out-String
+          Write-Host $tools
+          if ($tools -match 'MANCANTE') { throw 'sidecar impacchettati non rilevati dalla CLI' }
+          & "$dist/tools/ffmpeg.exe" -v error -f lavfi -i testsrc2=size=640x360:rate=30:duration=2 -c:v libx264 -pix_fmt yuv420p -y smoke.mp4
+          & "$dist/ancora-cli.exe" inspect smoke.mp4
+          & "$dist/ancora-cli.exe" convert smoke.mp4 remux
+          if (-not (Test-Path smoke.mkv)) { throw 'convert remux dal pacchetto fallita' }
+          & "$dist/ancora-cli.exe" preset list
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/ancora-media-suite -DestinationPath ancora-media-suite-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ancora-media-suite-windows-x64
+          path: ancora-media-suite-windows-x64.zip
+      - name: Release pubblica (solo su tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME ancora-media-suite-windows-x64.zip --title "Ancora Media Suite $env:GITHUB_REF_NAME" --notes-file packaging/THIRD-PARTY.md

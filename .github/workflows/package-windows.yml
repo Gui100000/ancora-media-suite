@@ -105,4 +105,8 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME ancora-media-suite-windows-x64.zip --title "Ancora Media Suite $env:GITHUB_REF_NAME" --notes-file packaging/THIRD-PARTY.md
+        run: |
+          $args = @('release','create',$env:GITHUB_REF_NAME,'ancora-media-suite-windows-x64.zip','--title',"Ancora Media Suite $env:GITHUB_REF_NAME",'--notes-file','packaging/RELEASE-NOTES.md')
+          if ($env:GITHUB_REF_NAME -match '-') { $args += '--prerelease' }
+          gh @args
+          if ($LASTEXITCODE -ne 0) { throw 'creazione release fallita' }

@@ -81,13 +81,14 @@ try {
 
     Save-Screen (Join-Path $OutDir '03-os-grid.png')
 
-    # Hover mouse reale sulla prima scheda: coordinate relative alla finestra.
+    # Hover mouse reale sulla scheda video (terza: audio, immagine, video
+    # in ordine alfabetico): coordinate relative alla finestra massimizzata.
     $rect = New-Object Win32+RECT
     [Win32]::GetWindowRect($hwnd, [ref]$rect) | Out-Null
-    $x = $rect.L + 110
+    $x = $rect.L + 452
     $y = $rect.T + 230
     [Win32]::mouse_event(0x8001, [int]($x * 65535 / [Windows.Forms.Screen]::PrimaryScreen.Bounds.Width), [int]($y * 65535 / [Windows.Forms.Screen]::PrimaryScreen.Bounds.Height), 0, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 1400  # frame hover avanzato, diverso da thumbnail
+    Start-Sleep -Milliseconds 2600  # frame hover avanzato, diverso da thumbnail
     Save-Screen (Join-Path $OutDir '04-os-hover.png')
 }
 finally {

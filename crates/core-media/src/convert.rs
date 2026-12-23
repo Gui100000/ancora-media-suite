@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::MediaError;
+use crate::preset::PresetSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
@@ -17,6 +18,41 @@ pub enum Preset {
 }
 
 impl Preset {
+    pub fn all() -> [Preset; 3] {
+        [Preset::Remux, Preset::Av1Opus, Preset::SocialMp4]
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Remux => "remux",
+            Preset::Av1Opus => "av1",
+            Preset::SocialMp4 => "social",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Preset> {
+        Preset::all().into_iter().find(|p| p.name() == name)
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Preset::Remux => "Copia stream senza ricodifica, cambio contenitore MKV",
+            Preset::Av1Opus => "AV1 + Opus in WebM, royalty-free",
+            Preset::SocialMp4 => "H.264 + AAC in MP4, massima compatibilita' social",
+        }
+    }
+
+    /// Forma esportabile JSON del preset integrato.
+    pub fn spec(self) -> PresetSpec {
+        PresetSpec {
+            schema_version: crate::preset::PRESET_SCHEMA_VERSION,
+            name: self.name().to_string(),
+            description: self.description().to_string(),
+            extension: self.extension().to_string(),
+            ffmpeg_args: self.ffmpeg_args().iter().map(|a| a.to_string()).collect(),
+        }
+    }
+
     pub fn extension(self) -> &'static str {
         match self {
             Preset::Remux => "mkv",
@@ -61,6 +97,10 @@ impl Preset {
 }
 
 pub fn output_path(input: &Path, preset: Preset, out_dir: Option<&Path>) -> PathBuf {
+    output_path_for(input, preset.extension(), out_dir)
+}
+
+pub fn output_path_for(input: &Path, extension: &str, out_dir: Option<&Path>) -> PathBuf {
     let stem = input.file_stem().unwrap_or_default();
     let dir = out_dir.map(Path::to_path_buf).unwrap_or_else(|| {
         input
@@ -68,7 +108,7 @@ pub fn output_path(input: &Path, preset: Preset, out_dir: Option<&Path>) -> Path
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."))
     });
-    dir.join(stem).with_extension(preset.extension())
+    dir.join(stem).with_extension(extension)
 }
 
 /// Converte un file. Non sovrascrive mai l'input; rifiuta output esistente
@@ -79,7 +119,19 @@ pub fn convert(
     out_dir: Option<&Path>,
     overwrite: bool,
 ) -> Result<PathBuf, MediaError> {
-    let out = output_path(input, preset, out_dir);
+    convert_spec(input, &preset.spec(), out_dir, overwrite)
+}
+
+/// Converte con un preset esportabile (integrato o importato da JSON).
+/// Non sovrascrive mai l'input; rifiuta output esistente salvo `overwrite`.
+pub fn convert_spec(
+    input: &Path,
+    spec: &PresetSpec,
+    out_dir: Option<&Path>,
+    overwrite: bool,
+) -> Result<PathBuf, MediaError> {
+    spec.validate()?;
+    let out = output_path_for(input, &spec.extension, out_dir);
     if out == input {
         return Err(MediaError::Probe {
             path: input.display().to_string(),
@@ -89,7 +141,7 @@ pub fn convert(
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-v", "error", "-i"])
         .arg(input)
-        .args(preset.ffmpeg_args());
+        .args(&spec.ffmpeg_args);
     cmd.arg(if overwrite { "-y" } else { "-n" }).arg(&out);
     let res = cmd.output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {

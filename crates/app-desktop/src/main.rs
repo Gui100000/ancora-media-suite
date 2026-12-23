@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use core_media::scan::ScannedAsset;
 use eframe::egui;
@@ -20,6 +21,64 @@ fn hover_frame_index(elapsed_secs: f64, frame_count: usize) -> usize {
     step % frame_count
 }
 
+/// Modalita' test visivo deterministica (CI): apre una cartella fixture,
+/// cattura screenshot PNG via ViewportCommand::Screenshot (framebuffer
+/// reale eframe/glow), forza lo stato hover sul primo video e ricattura,
+/// poi chiude con codice 0. Timeout rigido: codice 2, mai appesa in CI.
+/// Nessuna logica media: scan/thumbnail restano nel core.
+struct VisualTest {
+    out_dir: PathBuf,
+    stage: VisualStage,
+    frames_in_stage: u32,
+    started: Instant,
+    shared: Arc<Mutex<VisualShared>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisualStage {
+    Scan,
+    GridShot,
+    HoverShot,
+    Done,
+}
+
+#[derive(Default)]
+struct VisualShared {
+    grid_done: bool,
+    hover_done: bool,
+    error: Option<String>,
+}
+
+const VISUAL_TIMEOUT_SECS: u64 = 60;
+/// Frame di attesa dopo scan/hover prima della cattura: le texture sono
+/// caricate in modo sincrono, bastano pochi pass per layout e upload GPU.
+const VISUAL_SETTLE_FRAMES: u32 = 10;
+
+fn save_screenshot_png(
+    shared: &Arc<Mutex<VisualShared>>,
+    path: PathBuf,
+    is_hover: bool,
+) -> egui::ScreenshotCallback {
+    let shared = Arc::clone(shared);
+    egui::ScreenshotCallback::new(move |image| {
+        let [w, h] = image.resolution();
+        let raw: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_array()).collect();
+        let result = image::save_buffer(&path, &raw, w as u32, h as u32, image::ColorType::Rgba8)
+            .map_err(|e| format!("salvataggio {}: {e}", path.display()));
+        let mut guard = shared.lock().expect("mutex visual test");
+        match result {
+            Ok(()) => {
+                if is_hover {
+                    guard.hover_done = true;
+                } else {
+                    guard.grid_done = true;
+                }
+            }
+            Err(e) => guard.error = Some(e),
+        }
+    })
+}
+
 struct AssetBrowser {
     folder: String,
     assets: Vec<ScannedAsset>,
@@ -30,6 +89,7 @@ struct AssetBrowser {
     hover_started_at: f64,
     status: String,
     tools_line: String,
+    visual_test: Option<VisualTest>,
 }
 
 impl Default for AssetBrowser {
@@ -55,11 +115,32 @@ impl Default for AssetBrowser {
             hover_started_at: 0.0,
             status: "Scegli una cartella e premi Scansiona".into(),
             tools_line,
+            visual_test: None,
         }
     }
 }
 
 impl AssetBrowser {
+    fn new(fixture: Option<PathBuf>, screenshot_dir: Option<PathBuf>) -> Self {
+        let mut app = Self::default();
+        if let Some(dir) = screenshot_dir {
+            app.folder = fixture
+                .as_ref()
+                .map(|f| f.display().to_string())
+                .unwrap_or_default();
+            app.visual_test = Some(VisualTest {
+                out_dir: dir,
+                stage: VisualStage::Scan,
+                frames_in_stage: 0,
+                started: Instant::now(),
+                shared: Arc::new(Mutex::new(VisualShared::default())),
+            });
+        } else if let Some(f) = fixture {
+            app.folder = f.display().to_string();
+        }
+        app
+    }
+
     fn scan(&mut self, ctx: &egui::Context) {
         let root = PathBuf::from(self.folder.trim());
         match core_media::scan::scan(&root) {
@@ -109,6 +190,80 @@ impl AssetBrowser {
     }
 }
 
+impl AssetBrowser {
+    /// Macchina a stati del test visivo, chiamata a ogni frame.
+    fn drive_visual_test(&mut self, ctx: &egui::Context) {
+        let Some(test) = &self.visual_test else {
+            return;
+        };
+        if test.started.elapsed().as_secs() > VISUAL_TIMEOUT_SECS {
+            eprintln!("visual-test: timeout dopo {VISUAL_TIMEOUT_SECS}s");
+            std::process::exit(2);
+        }
+        ctx.request_repaint_after(Duration::from_millis(50));
+        let shared = Arc::clone(&test.shared);
+        let out_dir = test.out_dir.clone();
+        let (grid_done, hover_done, error) = {
+            let g = shared.lock().expect("mutex visual test");
+            (g.grid_done, g.hover_done, g.error.clone())
+        };
+        if let Some(e) = error {
+            eprintln!("visual-test: {e}");
+            std::process::exit(2);
+        }
+        let test = self.visual_test.as_mut().expect("visual test presente");
+        test.frames_in_stage += 1;
+        let stage = test.stage;
+        let frames = test.frames_in_stage;
+        match stage {
+            VisualStage::Scan => {
+                self.scan(ctx);
+                if self.assets.is_empty() {
+                    eprintln!("visual-test: fixture senza asset: {}", self.status);
+                    std::process::exit(2);
+                }
+                let test = self.visual_test.as_mut().expect("visual test presente");
+                test.stage = VisualStage::GridShot;
+                test.frames_in_stage = 0;
+            }
+            VisualStage::GridShot => {
+                if grid_done {
+                    // Hover forzato sul primo video, frame strip avanzato
+                    // (1,9s simulati = quarto frame, 75%) per distinguerlo dalla
+                    // thumbnail statica al 50%.
+                    let now = ctx.input(|i| i.time);
+                    self.hovered = self
+                        .assets
+                        .iter()
+                        .position(|a| a.kind == core_project::AssetKind::Video);
+                    self.hover_started_at = now - 1.9;
+                    let test = self.visual_test.as_mut().expect("visual test presente");
+                    test.stage = VisualStage::HoverShot;
+                    test.frames_in_stage = 0;
+                } else if frames == VISUAL_SETTLE_FRAMES {
+                    let path = out_dir.join("01-grid.png");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
+                        &shared, path, false,
+                    )));
+                }
+            }
+            VisualStage::HoverShot => {
+                if hover_done {
+                    let test = self.visual_test.as_mut().expect("visual test presente");
+                    test.stage = VisualStage::Done;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if frames == VISUAL_SETTLE_FRAMES {
+                    let path = out_dir.join("02-hover.png");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
+                        &shared, path, true,
+                    )));
+                }
+            }
+            VisualStage::Done => {}
+        }
+    }
+}
+
 fn load_texture(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
     let img = image::open(path).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
@@ -134,6 +289,7 @@ fn load_thumbnail(ctx: &egui::Context, asset: &ScannedAsset) -> Option<egui::Tex
 impl eframe::App for AssetBrowser {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.drive_visual_test(&ctx);
         self.ensure_hover_strip(&ctx);
         let now = ctx.input(|i| i.time);
         if self.hovered.is_some() {
@@ -202,7 +358,9 @@ impl eframe::App for AssetBrowser {
                                 ui.end_row();
                             }
                         }
-                        if hovered_now != self.hovered {
+                        // In modalita' test visivo l'hover e' forzato:
+                        // il mouse (assente in CI) non deve azzerarlo.
+                        if self.visual_test.is_none() && hovered_now != self.hovered {
                             self.hovered = hovered_now;
                             self.hover_started_at = now;
                         }
@@ -212,7 +370,29 @@ impl eframe::App for AssetBrowser {
     }
 }
 
+/// Argomenti supportati:
+/// `--folder <dir>` apre la cartella all'avvio (scan automatica in test).
+/// `--screenshot-dir <dir>` modalita' test visivo: cattura 01-grid.png e
+/// 02-hover.png in <dir>, poi esce con codice 0 (2 su errore/timeout).
+fn parse_args() -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut folder = None;
+    let mut screenshot_dir = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--folder" => folder = args.next().map(PathBuf::from),
+            "--screenshot-dir" => screenshot_dir = args.next().map(PathBuf::from),
+            other => eprintln!("argomento sconosciuto ignorato: {other}"),
+        }
+    }
+    (folder, screenshot_dir)
+}
+
 fn main() -> eframe::Result<()> {
+    let (folder, screenshot_dir) = parse_args();
+    if let Some(dir) = &screenshot_dir {
+        std::fs::create_dir_all(dir).expect("creazione cartella screenshot");
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 700.0]),
         ..Default::default()
@@ -220,7 +400,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Ancora Media Suite",
         options,
-        Box::new(|_cc| Ok(Box::<AssetBrowser>::default())),
+        Box::new(move |_cc| Ok(Box::new(AssetBrowser::new(folder, screenshot_dir)))),
     )
 }
 

@@ -21,3 +21,69 @@ jobs:
         with: { targets: "aarch64-linux-android" }
       - name: Core senza dipendenze desktop deve compilare per Android
         run: cargo check -p core-project -p core-media --target aarch64-linux-android
+
+  visual-windows:
+    # Screenshot reale dell'app su runner Windows: cattura dal framebuffer
+    # eframe/glow (ViewportCommand::Screenshot), niente cattura OS.
+    runs-on: windows-latest
+    env:
+      FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-22-12-44/ffmpeg-n9.1-55-g7b14643730-win64-gpl-9.1.zip
+      FFMPEG_SHA256: 09f222b108e971bc9da1b045fb288b42067df26727a74ca68e6897b4a14357bd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Sidecar FFmpeg pinnato (stesso pin del packaging)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -L --fail --retry 3 -o ffmpeg.zip $env:FFMPEG_URL
+          if ($LASTEXITCODE -ne 0) { throw 'download FFmpeg fallito' }
+          $hash = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:FFMPEG_SHA256) { throw "SHA-256 mismatch: $hash" }
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-pkg
+      - run: cargo build -p app-desktop
+      - name: Fixture sintetica e screenshot
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ffmpeg = (Get-ChildItem -Recurse ffmpeg-pkg -Filter ffmpeg.exe | Select-Object -First 1).FullName
+          $ffprobe = (Get-ChildItem -Recurse ffmpeg-pkg -Filter ffprobe.exe | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force target/debug/tools | Out-Null
+          Copy-Item $ffmpeg, $ffprobe target/debug/tools/
+          python scripts/visual_fixture.py visual-fixture $ffmpeg
+          if ($LASTEXITCODE -ne 0) { throw 'fixture fallita' }
+          $proc = Start-Process -FilePath target/debug/app-desktop.exe -ArgumentList '--folder','visual-fixture','--screenshot-dir','visual-out' -PassThru -NoNewWindow
+          if (-not $proc.WaitForExit(120000)) { $proc.Kill(); throw 'timeout screenshot 120s' }
+          if ($proc.ExitCode -ne 0) { throw "app-desktop exit $($proc.ExitCode)" }
+          python scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png
+          if ($LASTEXITCODE -ne 0) { throw 'verifica screenshot fallita' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-windows
+          path: visual-out/*.png
+          if-no-files-found: warn
+
+  visual-linux:
+    # Controllo rapido equivalente sotto Xvfb (stessa cattura framebuffer).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Xvfb e FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb ffmpeg libgl1-mesa-dri
+      - run: cargo build -p app-desktop
+      - name: Fixture sintetica e screenshot
+        run: |
+          python3 scripts/visual_fixture.py visual-fixture
+          timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" \
+            ./target/debug/app-desktop --folder visual-fixture --screenshot-dir visual-out
+          python3 scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-linux
+          path: visual-out/*.png
+          if-no-files-found: warn

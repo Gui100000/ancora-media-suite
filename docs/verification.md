@@ -64,3 +64,13 @@ giornaliere + mensili 2 anni; pin scaduto = workflow rosso esplicito, da
 ri-pinnare. Dettaglio e sorgenti in `packaging/THIRD-PARTY.md`.
 Nessuna nuova dipendenza Rust in questo passo (serde/serde_json/thiserror
 gia' in workspace).
+
+## Test visivo con screenshot (2026-12-23)
+Nessuna dipendenza nuova: cattura via `egui::ViewportCommand::Screenshot`
+(eframe/egui 0.38.1 già pinnati, backend glow, framebuffer reale) in
+modalità `--screenshot-dir`, fixture sintetica FFmpeg, verifica PNG con
+script stdlib. Alternative valutate: egui_kittest 0.38.1 (ufficiale egui,
+crates.io nato 2024-12-16, 3,5M download, MIT OR Apache-2.0) rimandato
+perché headless senza finestra/sidecar reali; FlaUI/WinAppDriver scartati
+(canvas egui, UI Automation quasi vuota); cattura OS scartata per
+fragilità su runner. Dettaglio in `docs/visual-testing.md`.

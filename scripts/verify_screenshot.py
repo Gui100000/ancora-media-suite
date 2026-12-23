@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Verifica automatica degli screenshot del test visivo.
+
+Solo stdlib (decoder PNG minimale, 8 bit RGB/RGBA non interlacciato):
+fallisce se lo screenshot e' piccolo, quasi monocromatico (schermo
+nero/bianco), senza colori saturi (miniatura video assente) o se
+griglia e hover sono identici (hover-preview non cambiata).
+
+Uso: verify_screenshot.py <01-grid.png> <02-hover.png>
+"""
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+
+def decode_png(path):
+    data = Path(path).read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path}: non e' un PNG"
+    pos, idat, width, height, color_type = 8, b"", 0, 0, 6
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            width, height, depth, color_type = struct.unpack(">IIBB", chunk[:10])
+            assert depth == 8 and color_type in (2, 6), \
+                f"{path}: formato PNG non supportato depth={depth} type={color_type}"
+        elif kind == b"IDAT":
+            idat += chunk
+        pos += 12 + length
+    bpp = 4 if color_type == 6 else 3
+    raw = zlib.decompress(idat)
+    stride = width * bpp
+    pixels = bytearray(height * stride)
+    prev = bytearray(stride)
+    src = 0
+    for y in range(height):
+        filt = raw[src]
+        line = bytearray(raw[src + 1:src + 1 + stride])
+        src += 1 + stride
+        for i in range(stride):
+            left = line[i - bpp] if i >= bpp else 0
+            up = prev[i]
+            up_left = prev[i - bpp] if i >= bpp else 0
+            if filt == 1:
+                line[i] = (line[i] + left) & 0xFF
+            elif filt == 2:
+                line[i] = (line[i] + up) & 0xFF
+            elif filt == 3:
+                line[i] = (line[i] + (left + up) // 2) & 0xFF
+            elif filt == 4:
+                p = left + up - up_left
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
+                pred = left if pa <= pb and pa <= pc else (up if pb <= pc else up_left)
+                line[i] = (line[i] + pred) & 0xFF
+        pixels[y * stride:(y + 1) * stride] = line
+        prev = line
+    return width, height, bpp, pixels
+
+
+def stats(path):
+    width, height, bpp, px = decode_png(path)
+    colors, saturated, total = set(), 0, 0
+    for i in range(0, len(px), bpp * 7):  # campione 1 pixel su 7
+        r, g, b = px[i], px[i + 1], px[i + 2]
+        colors.add((r, g, b))
+        if max(r, g, b) - min(r, g, b) > 120:
+            saturated += 1
+        total += 1
+    frac = saturated / total
+    print(f"{path}: {width}x{height}, colori distinti (campione)={len(colors)}, "
+          f"pixel saturi={frac:.2%}")
+    assert width >= 1000 and height >= 600, f"{path}: dimensioni troppo piccole"
+    assert len(colors) > 20, f"{path}: quasi monocromatico (schermo vuoto?)"
+    assert frac > 0.005, f"{path}: nessun colore saturo, miniatura video assente?"
+    return width, height, bpp, px
+
+
+def main():
+    grid = stats(sys.argv[1])
+    hover = stats(sys.argv[2])
+    assert grid[:3] == hover[:3], "dimensioni griglia/hover diverse"
+    a, b, bpp = grid[3], hover[3], grid[2]
+    diff = sum(1 for i in range(0, len(a), bpp * 7)
+               if a[i:i + 3] != b[i:i + 3])
+    total = len(range(0, len(a), bpp * 7))
+    print(f"pixel diversi griglia vs hover: {diff}/{total} = {diff / total:.2%}")
+    assert diff / total > 0.001, "hover identico alla griglia: frame non cambiato"
+    print("verifica screenshot OK")
+
+
+if __name__ == "__main__":
+    main()

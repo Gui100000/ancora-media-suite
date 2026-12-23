@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "ancora-cli"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "core-media",
  "core-project",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "app-desktop"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "core-media",
  "core-project",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "core-media"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "core-project",
  "serde",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "core-project"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",

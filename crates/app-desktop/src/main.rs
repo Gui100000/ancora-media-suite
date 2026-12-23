@@ -3,22 +3,38 @@
 // (bug riportato dall'utente su alpha.1). La CLI resta con console.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-//! Asset browser desktop (egui/eframe). Zero logica di business: scan,
-//! thumbnail e stato strumenti arrivano da core-media.
+//! Suite desktop (egui/eframe): Libreria | Player | Editor | Strumenti.
+//! Zero logica di business: scan, player, editor, batch e JSON
+//! arrivano da core-media/core-project; qui solo presentazione,
+//! selezione, conferme e navigazione.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use core_media::convert::Preset;
 use core_media::editor::{
     EditorProject, ExportPreset, TextOverlay, TextPosition, build_export_plan,
     export_with_progress, find_font, frame_at,
 };
 use core_media::player::{AudioTap, PlayerEngine, Playlist, SPEEDS, format_time};
+use core_media::preset::PresetSpec;
 use core_media::scan::ScannedAsset;
+use core_media::suite;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
+
+/// Nome italiano del tipo asset per la UI.
+fn kind_label(kind: core_project::AssetKind) -> &'static str {
+    match kind {
+        core_project::AssetKind::Video => "Video",
+        core_project::AssetKind::Audio => "Audio",
+        core_project::AssetKind::Image => "Foto",
+        core_project::AssetKind::Subtitle => "Sottotitoli",
+        core_project::AssetKind::Other => "Altro",
+    }
+}
 
 /// Intervallo tra frame dell'hover-preview animata.
 const HOVER_FRAME_INTERVAL_SECS: f64 = 0.6;
@@ -52,6 +68,7 @@ enum VisualStage {
     HoverShot,
     PlayerShot,
     EditorShot,
+    ToolsShot,
     Done,
 }
 
@@ -61,6 +78,7 @@ struct VisualShared {
     hover_done: bool,
     player_done: bool,
     editor_done: bool,
+    tools_done: bool,
     error: Option<String>,
 }
 
@@ -69,7 +87,7 @@ const VISUAL_TIMEOUT_SECS: u64 = 60;
 /// caricate in modo sincrono, bastano pochi pass per layout e upload GPU.
 const VISUAL_SETTLE_FRAMES: u32 = 10;
 
-/// kind: 0=griglia, 1=hover, 2=player, 3=editor.
+/// kind: 0=griglia, 1=hover, 2=player, 3=editor, 4=strumenti.
 fn save_screenshot_png(
     shared: &Arc<Mutex<VisualShared>>,
     path: PathBuf,
@@ -87,6 +105,7 @@ fn save_screenshot_png(
                 1 => guard.hover_done = true,
                 2 => guard.player_done = true,
                 3 => guard.editor_done = true,
+                4 => guard.tools_done = true,
                 _ => guard.grid_done = true,
             },
             Err(e) => guard.error = Some(e),
@@ -99,6 +118,72 @@ enum View {
     Library,
     Player,
     Editor,
+    Tools,
+}
+
+/// Stato lavoro batch condiviso col thread che esegue i sidecar.
+#[derive(Clone, Default)]
+struct JobUiState {
+    running: bool,
+    progress: f32,
+    message: String,
+    report: Vec<String>,
+}
+
+/// Stato UI Strumenti: selezione, preset scelto, destinazione,
+/// conferme esplicite e report. Conversione, pulizia e JSON stanno
+/// in core-media::suite; qui nessuna logica media.
+struct ToolsUi {
+    selected: HashSet<PathBuf>,
+    preset: Preset,
+    imported_preset: Option<PresetSpec>,
+    use_imported: bool,
+    /// Il preset importato e' codice (argomenti FFmpeg): uso solo
+    /// dopo conferma esplicita dell'utente.
+    imported_confirmed: bool,
+    dest_dir: Option<PathBuf>,
+    overwrite: bool,
+    confirm_overwrite: bool,
+    confirm_clean: bool,
+    manifest_name: String,
+    status: String,
+    report: Vec<String>,
+    job: Arc<Mutex<JobUiState>>,
+}
+
+impl Default for ToolsUi {
+    fn default() -> Self {
+        Self {
+            selected: HashSet::new(),
+            preset: Preset::SocialMp4,
+            imported_preset: None,
+            use_imported: false,
+            imported_confirmed: false,
+            dest_dir: None,
+            overwrite: false,
+            confirm_overwrite: false,
+            confirm_clean: false,
+            manifest_name: "progetto".into(),
+            status: String::new(),
+            report: Vec::new(),
+            job: Arc::new(Mutex::new(JobUiState::default())),
+        }
+    }
+}
+
+impl ToolsUi {
+    /// Preset effettivo da passare al core, se utilizzabile.
+    fn active_spec(&self) -> Option<PresetSpec> {
+        if self.use_imported {
+            if self.imported_confirmed {
+                self.imported_preset.clone()
+            } else {
+                None
+            }
+        } else {
+            Some(self.preset.spec())
+        }
+    }
 }
 
 /// Stato export editor condiviso col thread che esegue il sidecar.
@@ -237,6 +322,9 @@ struct AssetBrowser {
     view: View,
     player: Option<PlayerUi>,
     editor: EditorUi,
+    tools: ToolsUi,
+    help_open: bool,
+    style_applied: bool,
     /// Tap PCM condiviso col callback cpal (produttore: core).
     audio_tap: AudioTap,
     /// Stream cpal tenuto vivo; None = nessun device (CI, muto).
@@ -277,6 +365,9 @@ impl Default for AssetBrowser {
             view: View::Library,
             player: None,
             editor: EditorUi::default(),
+            tools: ToolsUi::default(),
+            help_open: false,
+            style_applied: false,
             audio_tap: AudioTap::new(),
             audio_stream: None,
             audio_rate: 48_000,
@@ -334,9 +425,16 @@ impl AssetBrowser {
                 self.hover_textures.clear();
                 self.hovered = None;
                 self.current_label.clear();
+                self.tools.selected.clear();
             }
             return;
         }
+        let previous: HashSet<PathBuf> = self.assets.iter().map(|a| a.path.clone()).collect();
+        self.tools.selected = assets
+            .iter()
+            .map(|a| a.path.clone())
+            .filter(|path| !previous.contains(path) || self.tools.selected.contains(path))
+            .collect();
         self.textures = assets.iter().map(|a| load_thumbnail(ctx, a)).collect();
         self.hover_textures.clear();
         self.hovered = None;
@@ -723,9 +821,24 @@ impl AssetBrowser {
     /// Vista player: video a tutto spazio disponibile, controlli sotto.
     /// Solo presentazione: stato e processi stanno nel core.
     fn show_player(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.player.is_none() {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.heading("Nessun media in riproduzione");
+                ui.label("Dalla Libreria premi Riproduci (o fai doppio click)");
+                ui.label("su un video o un audio: la playlist sara' composta");
+                ui.label("dagli asset video/audio correnti in griglia.");
+                ui.add_space(8.0);
+                if ui
+                    .add(egui::Button::new("Vai alla Libreria").min_size(egui::vec2(160.0, 34.0)))
+                    .clicked()
+                {
+                    self.view = View::Library;
+                }
+            });
+            return;
+        }
         let Some(player) = &mut self.player else {
-            ui.heading("Nessun media in riproduzione");
-            ui.label("Torna alla Libreria e premi Riproduci su un video o un audio.");
             return;
         };
         let title = player
@@ -1013,23 +1126,38 @@ impl AssetBrowser {
         if !ed.status.is_empty() {
             ui.label(&ed.status);
         }
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(530.0);
-                editor_preview(ed, ui);
-                editor_playhead(ed, ui);
+        // Finestra larga: anteprima a sinistra, timeline a destra.
+        // Finestra piccola: tutto impilato con scroll, niente tagli.
+        if ui.available_width() >= 920.0 {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(530.0);
+                    editor_preview(ed, ui);
+                    editor_playhead(ed, ui);
+                    ui.separator();
+                    editor_export(ed, ui, ctx);
+                });
                 ui.separator();
-                editor_export(ed, ui, ctx);
+                ui.vertical(|ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("editor-side")
+                        .show(ui, |ui| {
+                            editor_timeline(ed, ui);
+                        });
+                });
             });
-            ui.separator();
-            ui.vertical(|ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("editor-side")
-                    .show(ui, |ui| {
-                        editor_timeline(ed, ui);
-                    });
-            });
-        });
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("editor-narrow")
+                .show(ui, |ui| {
+                    editor_preview(ed, ui);
+                    editor_playhead(ed, ui);
+                    ui.separator();
+                    editor_export(ed, ui, ctx);
+                    ui.separator();
+                    editor_timeline(ed, ui);
+                });
+        }
     }
 }
 
@@ -1471,6 +1599,500 @@ fn editor_export(ed: &mut EditorUi, ui: &mut egui::Ui, ctx: &egui::Context) {
 }
 
 impl AssetBrowser {
+    fn selected_assets(&self) -> Vec<ScannedAsset> {
+        self.assets
+            .iter()
+            .filter(|a| self.tools.selected.contains(&a.path))
+            .cloned()
+            .collect()
+    }
+
+    /// Avvia un batch del core su thread separato: progresso e report
+    /// tornano nello stato condiviso, la UI resta reattiva.
+    fn start_job<F>(&mut self, label: &str, total: usize, work: F)
+    where
+        F: FnOnce(&mut dyn FnMut(usize, usize, &str)) -> suite::BatchReport + Send + 'static,
+    {
+        let shared = Arc::clone(&self.tools.job);
+        if let Ok(mut guard) = shared.lock() {
+            guard.running = true;
+            guard.progress = 0.0;
+            guard.message = format!("{label}: avvio su {total} file...");
+            guard.report.clear();
+        }
+        self.tools.status = format!("{label} in corso...");
+        let label = label.to_string();
+        std::thread::spawn(move || {
+            let progress_shared = Arc::clone(&shared);
+            let label_progress = label.clone();
+            let report = work(&mut |done, total, name| {
+                if let Ok(mut guard) = progress_shared.lock() {
+                    guard.progress = if total == 0 {
+                        1.0
+                    } else {
+                        done as f32 / total as f32
+                    };
+                    guard.message = if name.is_empty() {
+                        format!("{label_progress}: {done}/{total}")
+                    } else {
+                        format!("{label_progress}: {done}/{total} - {name}")
+                    };
+                }
+            });
+            if let Ok(mut guard) = shared.lock() {
+                guard.running = false;
+                guard.progress = 1.0;
+                guard.message = report.summary(&label);
+                guard.report = report.lines();
+            }
+        });
+    }
+
+    /// Vista Strumenti: convertitore batch, MetaFix Social Clean,
+    /// preset e manifest JSON sugli asset selezionati in Libreria.
+    /// Solo presentazione e conferme: le operazioni stanno nel core.
+    fn show_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading("Strumenti");
+        ui.label(
+            "Converti, pulisci i metadati ed esporta preset/manifest \
+             sugli asset selezionati. Le operazioni lunghe mostrano \
+             progresso e report per-file; niente viene sovrascritto o \
+             modificato senza conferma esplicita.",
+        );
+        if self.assets.is_empty() {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                ui.heading("Nessun asset caricato");
+                ui.label("Carica prima video, audio o foto dalla Libreria:");
+                ui.label("poi qui potrai selezionarli e usare gli strumenti.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Apri cartella...").min_size(egui::vec2(150.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        self.open_folder_dialog(ctx);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Aggiungi file...").min_size(egui::vec2(150.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        self.add_files_dialog(ctx);
+                    }
+                });
+            });
+            return;
+        }
+
+        let job = self.tools.job.lock().map(|g| g.clone()).unwrap_or_default();
+        if job.running {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        let selected = self.selected_assets();
+        let convertible: Vec<PathBuf> = selected
+            .iter()
+            .filter(|a| suite::is_convertible(a.kind))
+            .map(|a| a.path.clone())
+            .collect();
+        let cleanable: Vec<PathBuf> = selected
+            .iter()
+            .filter(|a| suite::is_cleanable(a.kind))
+            .map(|a| a.path.clone())
+            .collect();
+
+        egui::ScrollArea::vertical()
+            .id_salt("tools-scroll")
+            .show(ui, |ui| {
+                ui.separator();
+                ui.heading(format!(
+                    "1. Asset selezionati: {} di {}",
+                    selected.len(),
+                    self.assets.len()
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Seleziona tutti").clicked() {
+                        self.tools.selected =
+                            self.assets.iter().map(|a| a.path.clone()).collect();
+                    }
+                    if ui.button("Deseleziona tutti").clicked() {
+                        self.tools.selected.clear();
+                    }
+                    if ui.button("Torna alla Libreria").clicked() {
+                        self.view = View::Library;
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("tools-assets")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for asset in &self.assets {
+                            let mut checked = self.tools.selected.contains(&asset.path);
+                            let name = asset
+                                .path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let label = format!(
+                                "{name} ({}, {:.1} MB)",
+                                kind_label(asset.kind),
+                                asset.size_bytes as f64 / 1_000_000.0
+                            );
+                            if ui.checkbox(&mut checked, label).changed() {
+                                if checked {
+                                    self.tools.selected.insert(asset.path.clone());
+                                } else {
+                                    self.tools.selected.remove(&asset.path);
+                                }
+                                self.tools.confirm_clean = false;
+                                self.tools.confirm_overwrite = false;
+                            }
+                        }
+                    });
+
+                ui.separator();
+                ui.heading("2. Convertitore batch");
+                ui.label(format!(
+                    "Convertibili selezionati (video/audio): {} - gli altri tipi vengono saltati.",
+                    convertible.len()
+                ));
+                for preset in Preset::all() {
+                    let chosen = !self.tools.use_imported && self.tools.preset == preset;
+                    if ui
+                        .radio(
+                            chosen,
+                            format!(
+                                "{} (.{}) - {}",
+                                preset.name(),
+                                preset.extension(),
+                                preset.description()
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.tools.preset = preset;
+                        self.tools.use_imported = false;
+                    }
+                }
+                if let Some(imported) = &self.tools.imported_preset {
+                    let label = format!(
+                        "Preset importato: {} (.{}) - {}",
+                        imported.name, imported.extension, imported.description
+                    );
+                    if ui.radio(self.tools.use_imported, label).clicked() {
+                        self.tools.use_imported = true;
+                    }
+                    if self.tools.use_imported {
+                        ui.colored_label(
+                            egui::Color32::LIGHT_RED,
+                            "Attenzione: un preset importato esegue i suoi argomenti \
+                             FFmpeg in locale. Usalo solo se arriva da una fonte fidata.",
+                        );
+                        ui.monospace(format!("ffmpeg {}", imported.ffmpeg_args.join(" ")));
+                        ui.checkbox(
+                            &mut self.tools.imported_confirmed,
+                            "Ho capito e mi fido di questo preset",
+                        );
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    match &self.tools.dest_dir {
+                        Some(dir) => ui.label(format!("Destinazione: {}", dir.display())),
+                        None => ui.label("Destinazione: stessa cartella di ogni file"),
+                    };
+                    if ui.button("Scegli cartella destinazione...").clicked()
+                        && let Some(dir) = rfd::FileDialog::new()
+                            .set_title("Cartella destinazione conversione")
+                            .pick_folder()
+                    {
+                        self.tools.dest_dir = Some(dir);
+                    }
+                    if self.tools.dest_dir.is_some() && ui.button("Usa cartella dei file").clicked()
+                    {
+                        self.tools.dest_dir = None;
+                    }
+                });
+                if ui
+                    .checkbox(
+                        &mut self.tools.overwrite,
+                        "Sovrascrivi gli output esistenti",
+                    )
+                    .changed()
+                {
+                    self.tools.confirm_overwrite = false;
+                }
+                let spec = self.tools.active_spec();
+                let can_convert = !job.running && !convertible.is_empty() && spec.is_some();
+                if self.tools.overwrite && !self.tools.confirm_overwrite {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        "La sovrascrittura sostituisce i file di destinazione esistenti \
+                         (mai i file sorgente). Conferma per continuare.",
+                    );
+                    if ui
+                        .add_enabled(can_convert, egui::Button::new("Confermo la sovrascrittura"))
+                        .clicked()
+                    {
+                        self.tools.confirm_overwrite = true;
+                    }
+                } else if ui
+                    .add_enabled(
+                        can_convert,
+                        egui::Button::new(format!("Converti {} file", convertible.len()))
+                            .min_size(egui::vec2(170.0, 34.0)),
+                    )
+                    .clicked()
+                    && let Some(spec) = spec
+                {
+                    let dest = self.tools.dest_dir.clone();
+                    let overwrite = self.tools.overwrite;
+                    self.tools.confirm_overwrite = false;
+                    self.start_job("Conversione", convertible.len(), move |progress| {
+                        suite::convert_batch(
+                            &convertible,
+                            &spec,
+                            dest.as_deref(),
+                            overwrite,
+                            progress,
+                        )
+                    });
+                }
+                if self.tools.use_imported && !self.tools.imported_confirmed {
+                    ui.small("Conferma la fiducia nel preset importato per convertire.");
+                }
+
+                ui.separator();
+                ui.heading("3. MetaFix Social Clean");
+                ui.label(format!(
+                    "Ripulibili selezionati (video/audio/foto): {} - gli altri tipi vengono saltati.",
+                    cleanable.len()
+                ));
+                ui.label(
+                    "Rimuove GPS, numeri di serie e commenti dai file selezionati, \
+                     conservando data, orientamento e spazio colore. Prima di \
+                     modificare ogni file viene creata una copia di backup con \
+                     suffisso .orig accanto all'originale; se la pulizia fallisce, \
+                     l'originale viene ripristinato.",
+                );
+                if !self.tools.confirm_clean {
+                    if ui
+                        .add_enabled(
+                            !job.running && !cleanable.is_empty(),
+                            egui::Button::new(format!(
+                                "Pulisci metadati di {} file...",
+                                cleanable.len()
+                            ))
+                            .min_size(egui::vec2(220.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        self.tools.confirm_clean = true;
+                    }
+                } else {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        format!(
+                            "Confermi la modifica di {} file? Verranno creati i backup .orig.",
+                            cleanable.len()
+                        ),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !job.running,
+                                egui::Button::new("Si', pulisci con backup .orig"),
+                            )
+                            .clicked()
+                        {
+                            self.tools.confirm_clean = false;
+                            self.start_job("Pulizia metadati", cleanable.len(), move |progress| {
+                                suite::clean_batch(&cleanable, progress)
+                            });
+                        }
+                        if ui.button("Annulla").clicked() {
+                            self.tools.confirm_clean = false;
+                        }
+                    });
+                }
+
+                ui.separator();
+                ui.heading("4. Preset e manifest JSON");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Esporta preset corrente...").clicked() {
+                        let spec = if self.tools.use_imported {
+                            self.tools.imported_preset.clone()
+                        } else {
+                            Some(self.tools.preset.spec())
+                        };
+                        if let Some(spec) = spec
+                            && let Some(path) = rfd::FileDialog::new()
+                                .set_title("Esporta preset JSON")
+                                .set_file_name(format!("preset-{}.json", spec.name))
+                                .add_filter("JSON", &["json"])
+                                .save_file()
+                        {
+                            self.tools.status =
+                                match suite::save_preset_file(&spec, &path, true) {
+                                    Ok(()) => format!(
+                                        "Preset '{}' esportato: {}",
+                                        spec.name,
+                                        path.display()
+                                    ),
+                                    Err(e) => format!("Export preset fallito: {e}"),
+                                };
+                        }
+                    }
+                    if ui.button("Importa preset JSON...").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_title("Importa preset JSON (solo fonti fidate)")
+                            .add_filter("JSON", &["json"])
+                            .pick_file()
+                    {
+                        match suite::load_preset_file(&path) {
+                            Ok(spec) => {
+                                self.tools.status = format!(
+                                    "Preset importato e validato: {} (.{}, {} argomenti FFmpeg). \
+                                     Controlla gli argomenti qui sopra e conferma la fiducia prima di usarlo.",
+                                    spec.name,
+                                    spec.extension,
+                                    spec.ffmpeg_args.len()
+                                );
+                                self.tools.imported_preset = Some(spec);
+                                self.tools.use_imported = true;
+                                self.tools.imported_confirmed = false;
+                            }
+                            Err(e) => {
+                                self.tools.status = format!("Import preset fallito: {e}");
+                            }
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Nome progetto manifest");
+                    ui.text_edit_singleline(&mut self.tools.manifest_name);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !selected.is_empty(),
+                            egui::Button::new("Esporta manifest degli asset selezionati..."),
+                        )
+                        .clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_title("Esporta manifest progetto JSON")
+                            .set_file_name("manifest.json")
+                            .add_filter("JSON", &["json"])
+                            .save_file()
+                    {
+                        let root = self
+                            .recent_folder
+                            .as_deref()
+                            .filter(|r| selected.iter().all(|a| a.path.starts_with(r)));
+                        let project =
+                            suite::manifest_from_assets(&self.tools.manifest_name, &selected, root);
+                        match suite::save_manifest_file(&project, &path, true) {
+                            Ok(()) => {
+                                self.tools.status =
+                                    format!("Manifest esportato: {}", path.display());
+                                self.tools.report = suite::manifest_report(&project).lines();
+                            }
+                            Err(e) => {
+                                self.tools.status = format!("Export manifest fallito: {e}");
+                            }
+                        }
+                    }
+                    if ui.button("Importa manifest JSON...").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_title("Importa manifest progetto JSON")
+                            .add_filter("JSON", &["json"])
+                            .pick_file()
+                    {
+                        match suite::load_manifest_file(&path) {
+                            Ok(project) => {
+                                let mut lines = suite::manifest_report(&project).lines();
+                                let base = path.parent().unwrap_or(Path::new("."));
+                                let (found, missing) =
+                                    suite::resolve_manifest_assets(&project, base);
+                                lines.push(format!(
+                                    "File trovati accanto al manifest: {} - mancanti: {}",
+                                    found.len(),
+                                    missing.len()
+                                ));
+                                lines.extend(missing.iter().map(|m| format!("  mancante: {m}")));
+                                self.tools.report = lines;
+                                if found.is_empty() {
+                                    self.tools.status = format!(
+                                        "Manifest valido '{}', ma nessun file trovato accanto al JSON: libreria invariata.",
+                                        project.name
+                                    );
+                                } else {
+                                    self.tools.status = format!(
+                                        "Manifest '{}' importato: {} file caricati in Libreria.",
+                                        project.name,
+                                        found.len()
+                                    );
+                                    self.add_paths(ctx, &found, true);
+                                }
+                            }
+                            Err(e) => {
+                                self.tools.status = format!("Import manifest fallito: {e}");
+                            }
+                        }
+                    }
+                });
+                ui.small(
+                    "Il manifest registra gli asset con licenza da dichiarare: \
+                     il report elenca le licenze mancanti finche' il campo spdx \
+                     nel JSON non viene compilato.",
+                );
+
+                ui.separator();
+                if job.running {
+                    ui.add(egui::ProgressBar::new(job.progress).show_percentage());
+                }
+                if !job.message.is_empty() {
+                    ui.label(&job.message);
+                }
+                if !self.tools.status.is_empty() {
+                    ui.label(&self.tools.status);
+                }
+                let report_lines = if !job.report.is_empty() {
+                    &job.report
+                } else {
+                    &self.tools.report
+                };
+                if !report_lines.is_empty() {
+                    ui.heading("Report");
+                    egui::ScrollArea::vertical()
+                        .id_salt("tools-report")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            for line in report_lines {
+                                ui.monospace(line);
+                            }
+                        });
+                }
+            });
+    }
+}
+
+impl AssetBrowser {
+    /// Stato strumenti deterministico per lo screenshot CI: tutti gli
+    /// asset selezionati, preset social, report manifest reale dal core.
+    fn setup_tools_visual(&mut self) {
+        self.tools.selected = self.assets.iter().map(|a| a.path.clone()).collect();
+        self.tools.preset = Preset::SocialMp4;
+        self.tools.use_imported = false;
+        self.tools.manifest_name = "fixture".into();
+        let project = suite::manifest_from_assets("fixture", &self.assets, None);
+        self.tools.report = suite::manifest_report(&project).lines();
+        self.tools.status = "Stato di prova: asset selezionati, preset social".into();
+        self.view = View::Tools;
+    }
+
     /// Stato editor deterministico per lo screenshot CI: 2 clip con
     /// trim dalla fixture, testo globale, audio separato, playhead a
     /// 1 s (frame verde), anteprima caricata subito dal core.
@@ -1535,13 +2157,14 @@ impl AssetBrowser {
         ctx.request_repaint_after(Duration::from_millis(50));
         let shared = Arc::clone(&test.shared);
         let out_dir = test.out_dir.clone();
-        let (grid_done, hover_done, player_done, editor_done, error) = {
+        let (grid_done, hover_done, player_done, editor_done, tools_done, error) = {
             let g = shared.lock().expect("mutex visual test");
             (
                 g.grid_done,
                 g.hover_done,
                 g.player_done,
                 g.editor_done,
+                g.tools_done,
                 g.error.clone(),
             )
         };
@@ -1629,13 +2252,26 @@ impl AssetBrowser {
             }
             VisualStage::EditorShot => {
                 if editor_done {
+                    self.setup_tools_visual();
                     let test = self.visual_test.as_mut().expect("visual test presente");
-                    test.stage = VisualStage::Done;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    test.stage = VisualStage::ToolsShot;
+                    test.frames_in_stage = 0;
                 } else if frames == VISUAL_SETTLE_FRAMES {
                     let path = out_dir.join("04-editor.png");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
                         &shared, path, 3,
+                    )));
+                }
+            }
+            VisualStage::ToolsShot => {
+                if tools_done {
+                    let test = self.visual_test.as_mut().expect("visual test presente");
+                    test.stage = VisualStage::Done;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if frames == VISUAL_SETTLE_FRAMES {
+                    let path = out_dir.join("05-tools.png");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
+                        &shared, path, 4,
                     )));
                 }
             }
@@ -1707,6 +2343,15 @@ fn load_thumbnail(ctx: &egui::Context, asset: &ScannedAsset) -> Option<egui::Tex
 impl eframe::App for AssetBrowser {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.style_applied {
+            self.style_applied = true;
+            // Tema leggibile: pulsanti piu' grandi, spaziatura ariosa.
+            // I colori restano quelli del tema egui (chiaro/scuro).
+            ctx.global_style_mut(|style| {
+                style.spacing.button_padding = egui::vec2(10.0, 6.0);
+                style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            });
+        }
         if self.pending_initial_scan {
             self.pending_initial_scan = false;
             self.scan(&ctx);
@@ -1742,10 +2387,10 @@ impl eframe::App for AssetBrowser {
                     self.view = View::Library;
                 }
                 if ui
-                    .add_enabled(
-                        self.player.is_some(),
-                        egui::Button::selectable(self.view == View::Player, "Player"),
-                    )
+                    .add(egui::Button::selectable(
+                        self.view == View::Player,
+                        "Player",
+                    ))
                     .clicked()
                 {
                     self.view = View::Player;
@@ -1763,6 +2408,23 @@ impl eframe::App for AssetBrowser {
                     .clicked()
                 {
                     self.view = View::Editor;
+                }
+                let tools_label = if self.tools.selected.is_empty() {
+                    "Strumenti".to_string()
+                } else {
+                    format!("Strumenti ({})", self.tools.selected.len())
+                };
+                if ui
+                    .add(egui::Button::selectable(
+                        self.view == View::Tools,
+                        tools_label,
+                    ))
+                    .clicked()
+                {
+                    self.view = View::Tools;
+                }
+                if ui.button("Aiuto").clicked() {
+                    self.help_open = !self.help_open;
                 }
                 ui.separator();
                 if ui
@@ -1789,6 +2451,7 @@ impl eframe::App for AssetBrowser {
                     self.hover_textures.clear();
                     self.hovered = None;
                     self.current_label.clear();
+                    self.tools.selected.clear();
                     self.status = "Nessun asset caricato".into();
                 }
             });
@@ -1796,12 +2459,42 @@ impl eframe::App for AssetBrowser {
                 ui.label(format!("Selezione: {}", self.current_label));
             }
             ui.label(&self.status);
-            ui.small(&self.tools_line);
-            ui.small("Trascina qui file o cartelle, oppure usa i pulsanti. Doppio click su video/audio: player integrato; su foto: app predefinita.");
         });
+        egui::Panel::bottom("footer").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.small(&self.tools_line);
+                ui.separator();
+                ui.small(
+                    "Libreria: doppio click riproduce, trascina file/cartelle per aggiungerli |                      Player: Spazio play/pausa, frecce +-5 s, M muto, F schermo intero, Esc indietro |                      Dettagli nel pulsante Aiuto",
+                );
+            });
+        });
+        if self.help_open {
+            let mut open = true;
+            egui::Window::new("Aiuto - Ancora Media Suite")
+                .open(&mut open)
+                .resizable(true)
+                .default_width(520.0)
+                .show(&ctx, |ui| {
+                    ui.heading("Flusso di lavoro");
+                    ui.label("1. Libreria: apri una cartella, aggiungi file sfusi o trascinali nella finestra.");
+                    ui.label("2. Player: riproduci video/audio con playlist, seek, volume e velocita'.");
+                    ui.label("3. Editor: aggiungi clip alla timeline, trim/split/testo/audio, esporta MP4 social.");
+                    ui.label("4. Strumenti: converti in batch, pulisci i metadati (backup .orig), esporta/importa preset e manifest JSON.");
+                    ui.separator();
+                    ui.heading("Scorciatoie");
+                    ui.label("Player: Spazio play/pausa | Frecce sinistra/destra -/+ 5 s | M muto | F schermo intero | Esc esci da schermo intero o torna alla Libreria.");
+                    ui.label("Libreria: doppio click su video/audio apre il Player; su foto apre l'app predefinita; passaggio del mouse su un video mostra l'anteprima animata.");
+                    ui.separator();
+                    ui.heading("Limiti onesti");
+                    ui.label("Sincronia audio/video del Player best-effort (lip-sync non garantito). Anteprima Editor frame-based, non riproduzione della composizione; niente transizioni o effetti. Conversione e pulizia richiedono i sidecar FFmpeg/ExifTool indicati nel footer.");
+                });
+            self.help_open = open;
+        }
         let mut play_request: Option<usize> = None;
         let mut timeline_request: Option<usize> = None;
         let mut audio_request: Option<usize> = None;
+        let mut tools_request: Option<usize> = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if self.view == View::Player {
                 self.show_player(ui, &ctx);
@@ -1811,16 +2504,23 @@ impl eframe::App for AssetBrowser {
                 self.show_editor(ui, &ctx);
                 return;
             }
+            if self.view == View::Tools {
+                self.show_tools(ui, &ctx);
+                return;
+            }
             if dragging {
                 ui.heading("Rilascia per aggiungere file o cartelle");
             }
             if self.assets.is_empty() {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(60.0);
-                    ui.heading("Nessun media caricato");
-                    ui.label("Premi Apri cartella per scegliere da Esplora file,");
-                    ui.label("Aggiungi file per video o foto sfusi,");
-                    ui.label("oppure trascina file e cartelle in questa finestra.");
+                    ui.add_space(50.0);
+                    ui.heading("Benvenuto in Ancora Media Suite");
+                    ui.label("1. Carica i media: Apri cartella, Aggiungi file");
+                    ui.label("   oppure trascina file e cartelle in questa finestra.");
+                    ui.label("2. Riproduci nel Player, monta nell'Editor,");
+                    ui.label("3. converti e pulisci i metadati in Strumenti.");
+                    ui.add_space(8.0);
+                    ui.label("Premi Aiuto in alto per scorciatoie e limiti.");
                 });
                 return;
             }
@@ -1870,7 +2570,7 @@ impl eframe::App for AssetBrowser {
                                         ui.painter().text(
                                             rect.center(),
                                             egui::Align2::CENTER_CENTER,
-                                            format!("{:?}", asset.kind),
+                                            kind_label(asset.kind).to_string(),
                                             egui::FontId::proportional(16.0),
                                             ui.visuals().text_color(),
                                         );
@@ -1898,8 +2598,8 @@ impl eframe::App for AssetBrowser {
                                     .unwrap_or_default();
                                 ui.label(name);
                                 ui.small(format!(
-                                    "{:?} - {:.1} MB",
-                                    asset.kind,
+                                    "{} - {:.1} MB",
+                                    kind_label(asset.kind),
                                     asset.size_bytes as f64 / 1_000_000.0
                                 ));
                                 if matches!(
@@ -1916,6 +2616,15 @@ impl eframe::App for AssetBrowser {
                                     } else if ui.button("Audio editor").clicked() {
                                         audio_request = Some(i);
                                     }
+                                }
+                                if ui.button("Strumenti").clicked() {
+                                    tools_request = Some(i);
+                                }
+                                // Hover su tutta la scheda, non solo
+                                // sulla miniatura: bersaglio piu' ampio
+                                // per il mouse reale.
+                                if ui.rect_contains_pointer(ui.min_rect()) {
+                                    hovered_now = Some(i);
                                 }
                             });
                             if (i + 1) % cols == 0 {
@@ -1946,13 +2655,24 @@ impl eframe::App for AssetBrowser {
             let path = asset.path.clone();
             self.set_editor_audio(&path);
         }
+        if let Some(i) = tools_request
+            && let Some(asset) = self.assets.get(i)
+        {
+            // Azione contestuale: Strumenti con questo solo asset selezionato.
+            self.tools.selected.clear();
+            self.tools.selected.insert(asset.path.clone());
+            self.tools.confirm_clean = false;
+            self.tools.confirm_overwrite = false;
+            self.view = View::Tools;
+        }
     }
 }
 
 /// Argomenti supportati:
 /// `--folder <dir>` apre la cartella all'avvio (scan automatica in test).
-/// `--screenshot-dir <dir>` modalita' test visivo: cattura 01-grid.png e
-/// 02-hover.png in <dir>, poi esce con codice 0 (2 su errore/timeout).
+/// `--screenshot-dir <dir>` modalita' test visivo: cattura griglia,
+/// hover, player, editor e strumenti (01..05) in <dir>, poi esce con
+/// codice 0 (2 su errore/timeout).
 fn parse_args() -> (Option<PathBuf>, Option<PathBuf>) {
     let mut folder = None;
     let mut screenshot_dir = None;

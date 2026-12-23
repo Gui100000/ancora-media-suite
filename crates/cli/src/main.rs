@@ -1,9 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use core_media::convert::convert_spec;
 use core_media::preset::PresetSpec;
-use core_project::{Asset, License, Project};
+use core_media::suite;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -94,7 +94,7 @@ fn run(args: &[String]) -> Result<String, String> {
             let spec = PresetSpec::builtin(name).ok_or_else(|| {
                 format!("preset integrato sconosciuto: {name} (vedi preset list)")
             })?;
-            write_new(Path::new(out), &spec.to_json().map_err(|e| e.to_string())?)?;
+            suite::save_preset_file(&spec, Path::new(out), false).map_err(|e| e.to_string())?;
             Ok(format!("preset {} esportato in {out}", spec.name))
         }
         ["preset", "import", file] => {
@@ -108,15 +108,8 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         ["manifest", "export", dir, out] => manifest_export(Path::new(dir), Path::new(out)),
         ["manifest", "import", file] => {
-            let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-            let project = Project::from_json(&text).map_err(|e| e.to_string())?;
-            Ok(format!(
-                "manifest valido: {} (schema {}, {} asset, {} senza licenza)",
-                project.name,
-                project.schema_version,
-                project.assets.len(),
-                project.unlicensed_assets().len()
-            ))
+            let project = suite::load_manifest_file(Path::new(file)).map_err(|e| e.to_string())?;
+            Ok(suite::manifest_report(&project).lines().join("\n"))
         }
         _ => Err(
             "uso: ancora-cli inspect <file> | convert <file> <remux|av1|social|preset.json> | \
@@ -138,20 +131,8 @@ fn load_preset(name_or_file: &str) -> Result<PresetSpec, String> {
     PresetSpec::from_json(&text).map_err(|e| e.to_string())
 }
 
-/// Scrive senza sovrascrivere un file esistente.
-fn write_new(path: &Path, content: &str) -> Result<(), String> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
-    f.write_all(b"\n").map_err(|e| e.to_string())
-}
-
-/// Manifest da scansione cartella: path relativi alla radice, licenze da
-/// compilare (spdx vuoto = bloccato dal pre-flight finche' non dichiarata).
+/// Manifest da scansione cartella: logica nel core (suite), qui solo
+/// presentazione. Licenze da compilare (spdx vuoto = report esplicito).
 fn manifest_export(dir: &Path, out: &Path) -> Result<String, String> {
     let assets = core_media::scan::scan(dir).map_err(|e| e.to_string())?;
     let name = dir
@@ -159,26 +140,8 @@ fn manifest_export(dir: &Path, out: &Path) -> Result<String, String> {
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "progetto".to_string());
-    let mut project = Project::new(name);
-    for (i, asset) in assets.iter().enumerate() {
-        let rel: PathBuf = asset
-            .path
-            .strip_prefix(dir)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| asset.path.clone());
-        project.assets.push(Asset {
-            id: format!("asset-{:04}", i + 1),
-            path: rel.to_string_lossy().replace('\\', "/"),
-            kind: asset.kind,
-            license: License {
-                spdx: String::new(),
-                attribution: None,
-                source_url: None,
-            },
-        });
-    }
-    let json = project.to_json().map_err(|e| e.to_string())?;
-    write_new(out, &json)?;
+    let project = suite::manifest_from_assets(&name, &assets, Some(dir));
+    suite::save_manifest_file(&project, out, false).map_err(|e| e.to_string())?;
     Ok(format!(
         "manifest esportato in {} ({} asset, licenze da dichiarare)",
         out.display(),

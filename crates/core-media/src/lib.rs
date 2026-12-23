@@ -12,6 +12,7 @@ pub mod metafix;
 pub mod player;
 pub mod preset;
 pub mod scan;
+pub mod suite;
 pub mod thumb;
 pub mod tools;
 

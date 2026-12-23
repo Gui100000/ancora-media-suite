@@ -11,7 +11,7 @@ Windows prioritario, core pronto per Android (nessuna dipendenza desktop nel cor
 - Ogni dipendenza nuova: licenza, manutenzione, stelle e data di nascita verificate e registrate in `docs/verification.md`.
 - Decisioni architetturali in `docs/adr/`. Se una strada migliore esiste, ADR con pro/contro, poi adozione.
 - Test media solo su file con licenza libera (Blender open movies, CC) o sintetici generati da FFmpeg. Mai scaricare contenuti protetti.
-- Perimetro v0.1: CLI headless + asset browser + convertitore batch + MetaFix. Player integrato Stadio 1 (2026-12-23, docs/player.md); editor essenziale Stadio 2 (2026-12-23, docs/editor.md).
+- Perimetro: CLI headless + Libreria + convertitore batch + MetaFix (v0.1); player integrato Stadio 1 (docs/player.md), editor essenziale Stadio 2 (docs/editor.md), integrazione suite Strumenti/Aiuto Stadi 3-5 (docs/tools.md), prerelease v0.2.0-alpha.1 (2026-12-23).
 
 ## Protocollo anti-allucinazione (vincolante per umani e agenti)
 - Ogni affermazione di stato cita evidenza: SHA commit, link/id run CI,

@@ -147,3 +147,14 @@ dai repository Ubuntu del runner; job visual-windows esegue
 l'integrazione editor col sidecar pinnato e Arial di sistema.
 Architettura in docs/adr/0004-editor-export-sidecar.md, limiti in
 docs/editor.md.
+
+## Integrazione suite Stadi 3-5 (2026-12-23)
+Nessuna dipendenza nuova (Rust o azioni CI): batch convert/clean,
+preset/manifest su file e report in `core-media::suite` con
+serde/serde_json gia' in workspace; dialog destinazione via rfd gia'
+adottato; FFmpeg/ExifTool sidecar gia' pinnati, nessun linking GPL.
+Conferme UI per sovrascrittura, pulizia metadati e uso preset
+importato; screenshot `05-tools.png` con gate pixel in
+`scripts/verify_screenshot.py`; end-to-end
+`crates/core-media/tests/suite_integration.rs` in CI Linux e Windows
+(job visual, sidecar pinnato). Dettaglio in docs/tools.md.

@@ -100,9 +100,9 @@ jobs:
           $proc = Start-Process -FilePath target/debug/app-desktop.exe -ArgumentList '--folder','visual-fixture','--screenshot-dir','visual-out' -PassThru -NoNewWindow
           if (-not $proc.WaitForExit(120000)) { $proc.Kill(); throw 'timeout screenshot 120s' }
           if ($proc.ExitCode -ne 0) { throw "app-desktop exit $($proc.ExitCode)" }
-          python scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png visual-out/03-player.png visual-out/04-editor.png
+          python scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png visual-out/03-player.png visual-out/04-editor.png visual-out/05-tools.png
           if ($LASTEXITCODE -ne 0) { throw 'verifica screenshot fallita' }
-      - name: Integrazione editor reale su Windows (export drawtext, sidecar pinnato)
+      - name: Integrazione editor e suite reale su Windows (export, batch, sidecar pinnato)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -110,6 +110,8 @@ jobs:
           $env:PATH = "$(Split-Path $ffmpeg);$env:PATH"
           cargo test -p core-media --test editor_integration -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'integrazione editor Windows fallita' }
+          cargo test -p core-media --test suite_integration -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'integrazione suite Windows fallita' }
       - name: Subsystem PE (GUI senza console, CLI con console) e test OS reale
         shell: pwsh
         run: |
@@ -149,7 +151,7 @@ jobs:
           python3 scripts/visual_fixture.py visual-fixture
           timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" \
             ./target/debug/app-desktop --folder visual-fixture --screenshot-dir visual-out
-          python3 scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png visual-out/03-player.png visual-out/04-editor.png
+          python3 scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png visual-out/03-player.png visual-out/04-editor.png visual-out/05-tools.png
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

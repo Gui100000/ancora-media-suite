@@ -6,7 +6,7 @@ fallisce se lo screenshot e' piccolo, quasi monocromatico (schermo
 nero/bianco), senza colori saturi (miniatura video assente) o se
 griglia e hover sono identici (hover-preview non cambiata).
 
-Uso: verify_screenshot.py <01-grid.png> <02-hover.png> [03-player.png] [04-editor.png]
+Uso: verify_screenshot.py <01-grid.png> <02-hover.png> [03-player.png] [04-editor.png] [05-tools.png]
 """
 import struct
 import sys
@@ -124,6 +124,21 @@ def main():
                      if a[i:i + 3] != px_e[i:i + 3])
         print(f"pixel diversi griglia vs editor: {diff_e / total:.2%}")
         assert diff_e / total > 0.05, "editor identico alla griglia: vista non aperta"
+    if len(sys.argv) > 5:
+        # Strumenti: vista testuale (niente area satura attesa):
+        # dimensioni, non monocromatico, molto diversa dalla griglia.
+        w, h, bpp_t, px_t = decode_png(sys.argv[5])
+        colors = set()
+        for i in range(0, len(px_t), bpp_t * 7):
+            colors.add((px_t[i], px_t[i + 1], px_t[i + 2]))
+        print(f"{sys.argv[5]}: {w}x{h}, colori distinti (campione)={len(colors)}")
+        assert w >= 1000 and h >= 600, "strumenti: dimensioni troppo piccole"
+        assert len(colors) > 20, "strumenti: quasi monocromatico (schermo vuoto?)"
+        assert (w, h, bpp_t) == grid[:3], "dimensioni strumenti/griglia diverse"
+        diff_t = sum(1 for i in range(0, len(a), bpp * 7)
+                     if a[i:i + 3] != px_t[i:i + 3])
+        print(f"pixel diversi griglia vs strumenti: {diff_t / total:.2%}")
+        assert diff_t / total > 0.05, "strumenti identico alla griglia: vista non aperta"
     print("verifica screenshot OK")
 
 

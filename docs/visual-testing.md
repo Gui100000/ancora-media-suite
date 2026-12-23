@@ -18,7 +18,10 @@ test visivo deterministica:
 5. imposta l'editor deterministico (2 clip con trim dalla fixture,
    testo globale, traccia audio, playhead 1 s, anteprima frame reale,
    controlli export) e cattura `04-editor.png`;
-6. chiude con codice 0. Errore o timeout 60 s: codice 2, mai appesa.
+6. imposta Strumenti deterministico (tutti gli asset selezionati,
+   preset social, report manifest reale dal core) e cattura
+   `05-tools.png`;
+7. chiude con codice 0. Errore o timeout 60 s: codice 2, mai appesa.
 
 La cattura è `egui::ViewportCommand::Screenshot` (eframe 0.38.1, backend
 glow): legge il framebuffer reale dell'app, non lo schermo del sistema
@@ -35,7 +38,8 @@ senza colori saturi (miniatura assente) o se hover e griglia sono
 identici (hover-preview non cambiata). Con il terzo argomento verifica
 anche il player: area satura > 5% (frame colorato grande) e diverso
 dalla griglia; con il quarto l'editor: area satura > 3% (anteprima
-frame) e diverso dalla griglia.
+frame) e diverso dalla griglia; con il quinto Strumenti (vista
+testuale): dimensioni, non monocromatico, diverso dalla griglia.
 
 ## Dove guardare
 
@@ -70,7 +74,7 @@ Ogni run CI produce due artifact scaricabili dalla pagina del run:
 - SmartScreen e firma digitale non sono testabili in CI.
 - L'hover è forzato da flag di test, non da mouse reale: verifica il
   cambio frame, non la sensibilità del puntamento.
-- Screenshot degli stati principali (griglia, hover, player, editor): nuove schermate vanno
+- Screenshot degli stati principali (griglia, hover, player, editor, strumenti): nuove schermate vanno
   aggiunte alla macchina a stati in `crates/app-desktop/src/main.rs`.
 
 ## Resta manuale sul PC

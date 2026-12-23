@@ -1,31 +1,60 @@
 # Ancora Media Suite
 
-Suite media locale-first per creator, in Rust. Core headless pilotabile da CLI,
-asset browser locale, convertitore batch, MetaFix e pulizia privacy dei metadati.
+Suite media locale-first per creator, in Rust. Core headless pilotabile
+da CLI e app desktop con navigazione **Libreria | Player | Editor |
+Strumenti**: asset browser locale, player integrato, editor essenziale,
+convertitore batch, MetaFix e pulizia privacy dei metadati.
 Windows prioritario; core senza dipendenze desktop, pronto per app Android.
 
-## Stato v0.1 (in costruzione)
+## Stato v0.2.0-alpha.1 (prerelease)
 
-Fatto e verificato in locale:
-- `core-project`: schema manifest JSON con registro licenze asset
-- `core-media`: probe ffprobe, convertitore batch (remux / AV1+Opus / social MP4),
-  MetaFix Social Clean con backup, scansione asset ricorsiva,
-  thumbnail e hover-strip con cache su disco, Tool Manager (rilevamento
-  ffmpeg/ffprobe/exiftool con versioni)
-- `ancora-cli`: comandi `inspect`, `convert` (preset integrati o file JSON),
+Fatto e verificato (locale e CI, evidenze nei run GitHub Actions):
+- **Libreria**: apertura cartella con dialog nativo, file sfusi,
+  drag-and-drop di file/cartelle, miniature, hover-preview animata
+  dei video, azioni contestuali per scheda (Riproduci, Aggiungi a
+  timeline, Audio editor, Strumenti). Niente finestra console su Windows.
+- **Player** integrato: playlist dagli asset correnti, play/pausa,
+  seek, volume/muto, velocita' 0.5-2x, schermo intero, scorciatoie
+  (Spazio, frecce +-5 s, M, F, Esc). Video e audio via FFmpeg
+  sidecar, output audio nativo cpal. Dettaglio e limiti: `docs/player.md`.
+- **Editor** essenziale: timeline clip con trim/split/riordino/
+  duplica/rimuovi, testo per clip e globale, traccia audio separata
+  con volumi, export social MP4 1080p/720p via sidecar con comando
+  FFmpeg mostrato e progresso, progetto JSON. Dettaglio e limiti:
+  `docs/editor.md`.
+- **Strumenti**: convertitore batch sugli asset selezionati (preset
+  remux / AV1+Opus / social, cartella destinazione, conferma per la
+  sovrascrittura), MetaFix Social Clean con avviso, conferma e
+  backup `.orig`, preset JSON export/import (uso solo dopo conferma
+  di fiducia), manifest progetto JSON export/import con report delle
+  licenze mancanti. Progresso e report per-file. Dettaglio e limiti:
+  `docs/tools.md`.
+- **Core/CLI**: `core-project` (manifest JSON con registro licenze),
+  `core-media` (probe, scan, thumbnail/hover-strip con cache, player,
+  editor, batch, Tool Manager), `ancora-cli` (`inspect`, `convert`,
   `clean`, `scan`, `tools`, `thumb`, `preset list|export|import`,
-  `manifest export|import`
-- preset di conversione e manifest progetto esportabili come JSON con schema
-  versionato e validazione (import preset = fonte fidata: gli argomenti
-  FFmpeg vengono eseguiti localmente)
-- `app-desktop`: asset browser egui/eframe sopra il core (griglia, thumbnail,
-  hover-preview animata dai frame hover-strip del core), player integrato
-  (FFmpeg sidecar + cpal) ed editor essenziale (timeline trim/split/testo/
-  audio, export social 1080p/720p via sidecar, progetto JSON; docs/editor.md)
-- sidecar risolti anche da `tools/` accanto all'eseguibile (layout pacchetto)
-- CI GitHub Actions: test Windows + Ubuntu, check Android del core;
-  workflow `Package Windows` con sidecar pinnati e SHA-256 verificato
-  (artifact su avvio manuale, release solo su tag `v*`)
+  `manifest export|import`). Zero logica media nella UI.
+- **Sidecar**: FFmpeg/ffprobe ed ExifTool esterni pinnati con
+  SHA-256 verificato nel pacchetto Windows (`tools/` accanto
+  all'eseguibile) o nel PATH; mai linkati, mai build `--enable-nonfree`.
+- **CI**: test Windows + Ubuntu, check Android del core, screenshot
+  deterministici griglia/hover/player/editor/strumenti con gate
+  pixel, test OS Windows reale (assenza console, hover mouse),
+  CodeQL, hygiene workflow, cargo-deny. Workflow `Package Windows`
+  con attestazione provenance: artifact su avvio manuale, release
+  prerelease solo su tag `v*` con trattino.
+
+## Limiti onesti
+
+- Sincronia audio/video del Player best-effort: lip-sync non garantito.
+- Anteprima Editor frame-based (frame reale al playhead/trim), non
+  riproduzione della composizione; niente transizioni, effetti o
+  preset verticali 9:16.
+- Batch Strumenti sequenziale, progresso per-file; licenze manifest
+  da compilare nel JSON.
+- Validazione su fixture sintetiche e runner CI: GPU, DPI, device
+  audio e file reali del PC restano da verificare sul campo.
+  SmartScreen puo' avvisare all'avvio (eseguibile non firmato).
 
 ## Comandi
 
@@ -44,7 +73,8 @@ cargo run -p app-desktop
 ```
 
 Requisiti: Rust stable, FFmpeg/ffprobe ed ExifTool nel PATH oppure in
-`tools/` accanto all'eseguibile (sidecar esterni, mai linkati). Vedi `docs/verification.md` per la verifica critica del piano
-originale e `docs/adr/` per le decisioni architetturali.
+`tools/` accanto all'eseguibile (sidecar esterni, mai linkati). Vedi
+`docs/verification.md` per la verifica critica delle dipendenze e
+`docs/adr/` per le decisioni architetturali.
 
 Licenza: Apache-2.0 OR MIT.

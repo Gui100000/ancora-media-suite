@@ -163,14 +163,8 @@ mod tests {
         } else {
             "tools/ffmpeg"
         }));
-        // Senza sidecar accanto all'eseguibile si ricade sul PATH.
-        assert_eq!(
-            resolve(Tool::Ffmpeg).file_name().unwrap(),
-            if cfg!(windows) {
-                "ffmpeg.exe"
-            } else {
-                "ffmpeg"
-            }
-        );
+        // Senza sidecar accanto all'eseguibile si ricade sul nome nudo
+        // (ricerca nel PATH, che su Windows aggiunge .exe da se').
+        assert_eq!(resolve(Tool::Ffmpeg).file_name().unwrap(), "ffmpeg");
     }
 }

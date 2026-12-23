@@ -30,7 +30,7 @@ libreria di terze parti e' linkata negli eseguibili del progetto.
 
 - Pacchetto ufficiale 64-bit di Phil Harvey: `exiftool-13.70_64.zip`
   (`exiftool(-k).exe` rinominato `exiftool.exe`, con `exiftool_files/`).
-- URL pinnato: https://sourceforge.net/projects/exiftool/files/exiftool-13.70_64.zip/download
+- URL pinnato: https://downloads.sourceforge.net/project/exiftool/exiftool-13.70_64.zip
 - SHA-256: `e57d6ad01bbfe958f42fecdf9d5ff9aaa8ab6307910fc7a9fef0a34454fabd77`
   (checksum ufficiale https://exiftool.org/checksums-13.70.txt, verificato
   in CI a ogni packaging).

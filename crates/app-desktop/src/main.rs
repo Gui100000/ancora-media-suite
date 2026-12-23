@@ -1906,18 +1906,16 @@ impl eframe::App for AssetBrowser {
                                     asset.kind,
                                     core_project::AssetKind::Video | core_project::AssetKind::Audio
                                 ) {
-                                    ui.horizontal(|ui| {
-                                        if ui.button("Riproduci").clicked() {
-                                            play_request = Some(i);
+                                    if ui.button("Riproduci").clicked() {
+                                        play_request = Some(i);
+                                    }
+                                    if asset.kind == core_project::AssetKind::Video {
+                                        if ui.button("Aggiungi a timeline").clicked() {
+                                            timeline_request = Some(i);
                                         }
-                                        if asset.kind == core_project::AssetKind::Video {
-                                            if ui.button("Aggiungi a timeline").clicked() {
-                                                timeline_request = Some(i);
-                                            }
-                                        } else if ui.button("Audio editor").clicked() {
-                                            audio_request = Some(i);
-                                        }
-                                    });
+                                    } else if ui.button("Audio editor").clicked() {
+                                        audio_request = Some(i);
+                                    }
                                 }
                             });
                             if (i + 1) % cols == 0 {

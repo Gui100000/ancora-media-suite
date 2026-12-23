@@ -85,10 +85,12 @@ try {
     # in ordine alfabetico): coordinate relative alla finestra massimizzata.
     $rect = New-Object Win32+RECT
     [Win32]::GetWindowRect($hwnd, [ref]$rect) | Out-Null
+    # Centro immagine terza scheda: x 368..536, y circa 157..252
+    # (barra titolo + pannello superiore + miniatura 95 px).
     $x = $rect.L + 452
-    $y = $rect.T + 230
+    $y = $rect.T + 205
     [Win32]::mouse_event(0x8001, [int]($x * 65535 / [Windows.Forms.Screen]::PrimaryScreen.Bounds.Width), [int]($y * 65535 / [Windows.Forms.Screen]::PrimaryScreen.Bounds.Height), 0, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 2600  # frame hover avanzato, diverso da thumbnail
+    Start-Sleep -Milliseconds 4000  # strip hover generata + frame avanzato
     Save-Screen (Join-Path $OutDir '04-os-hover.png')
 }
 finally {

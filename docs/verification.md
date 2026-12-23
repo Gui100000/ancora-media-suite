@@ -102,3 +102,19 @@ Adozioni immediate, verificate via API GitHub 2026-12-23:
 | rhysd/actionlint | 4.505 | 2021-05-25 | 2026-07-16 | MIT | Correttezza workflow, binario v1.7.12 |
 | actions/attest-build-provenance | 1.068 | 2024-02-20 | 2026-08-21 | MIT | Provenance SLSA L2 zip Windows |
 Nessuna dipendenza runtime nuova, nessun MCP/skill globale installato.
+
+## Picker nativo e arsenale Windows (2026-12-23)
+| Candidato | Link | Nato | Stelle | Licenza | Ultimo rilascio/push | Verdetto |
+|---|---|---|---|---|---|---|
+| rfd | https://github.com/PolyMeilex/rfd | 2020-10-10 | 859 | MIT | 0.18.0, 2026-11-07 | ADOTTATO =0.18.0: dialog nativi Esplora file, API sync, MSRV 1.92 |
+| egui_kittest | https://github.com/emilk/egui/tree/main/crates/egui_kittest | repo egui 2019-01-13 | 33.004 (repo) | MIT OR Apache-2.0 | 0.38.1 su docs.rs | Rimandato: in-process, non prova finestra/dialog reali |
+| FlaUI | https://github.com/FlaUI/FlaUI | 2016-04-13 | 3.251 | MIT | 6.0.0, 2026-08-13 | Non adottato: progetto .NET, egui canvas/AccessKit da validare |
+| WinAppDriver | https://github.com/microsoft/WinAppDriver | 2016-03-20 | 4.052 | MIT (repo; core chiuso) | v1.2.1 | Scartato: vecchio, servizio+Developer Mode |
+| pywinauto | https://github.com/pywinauto/pywinauto | 2015-05-25 | 6.517 | BSD-3-Clause | 0.6.9 stabile 2025-01-06 | Alternativa futura per dialog nativo |
+| AutoHotkey | https://github.com/AutoHotkey/AutoHotkey | 2009-11-25 | 13.692 | GPL-2.0 | attivo dic 2026 | Solo fallback: coordinate fragili, falsi positivi AV |
+| SikuliX | https://github.com/oculix-org/SikuliX1 | 2018-03-07 (trasferito) | 3.251 | MIT | archiviato, congelato 2.0.5 | Scartato: archiviato, pesante |
+| image-compare | https://github.com/ChrisRega/image-compare | non verificato | non verificato | MIT | 0.5.0 | Non necessario: gate pixel stdlib esistente |
+Adottati senza dipendenze: screenshot OS PowerShell/System.Drawing
+(CopyFromScreen, API Microsoft), input user32 mouse_event/SendInput,
+enumerazione finestre per assenza console, verifica subsystem PE
+(scripts/check_pe_subsystem.py). Dettaglio in docs/visual-testing.md.

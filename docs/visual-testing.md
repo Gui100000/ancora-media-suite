@@ -68,3 +68,23 @@ Ogni run CI produce due artifact scaricabili dalla pagina del run:
 
 Avvio dello zip estratto, SmartScreen, hover con mouse vero, file reali
 del workflow, comportamento a DPI diversi da 100%.
+
+## Arsenale Windows reale (dal 2026-12-23)
+Oltre alla cattura framebuffer, il job `visual-windows` ora:
+1. verifica il subsystem PE: app-desktop=2 (GUI, niente console),
+   ancora-cli=3 (console) — `scripts/check_pe_subsystem.py`;
+2. avvia l'app come l'utente (nessun flag screenshot) con
+   `scripts/windows_os_visual_test.ps1`: attende la finestra, enumera le
+   finestre visibili del processo e fallisce se esiste una
+   `ConsoleWindowClass`, massimizza, cattura lo schermo reale con
+   System.Drawing `CopyFromScreen` (`03-os-grid.png`), simula hover mouse
+   con user32 `mouse_event` sulla prima scheda e ricattura
+   (`04-os-hover.png`);
+3. applica lo stesso gate pixel a entrambe le coppie di screenshot.
+Ricerca candidati con evidenza in docs/verification.md: adottati rfd per i
+dialog e API Microsoft per test; scartati WinAppDriver/SikuliX (vecchi/
+archiviati), FlaUI/pywinauto/AutoHotkey non necessari finche' canvas egui
++ input OS coprono gli stati; egui_kittest rimandato a test widget fini.
+Limiti: coordinate hover relative al layout noto, DPI runner 100%,
+dialog nativo rfd non pilotato in CI (modale, richiede desktop/focus:
+candidato pywinauto se servira'), SmartScreen/GPU reali restano sul PC.

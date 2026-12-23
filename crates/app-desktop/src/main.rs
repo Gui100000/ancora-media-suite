@@ -1,8 +1,13 @@
+// Niente finestra console su Windows: subsystem GUI. Senza questo attributo
+// Windows apre un terminale accanto all'app e chiuderlo uccide l'app
+// (bug riportato dall'utente su alpha.1). La CLI resta con console.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 //! Asset browser desktop (egui/eframe). Zero logica di business: scan,
 //! thumbnail e stato strumenti arrivano da core-media.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -88,6 +93,9 @@ struct AssetBrowser {
     hovered: Option<usize>,
     hover_started_at: f64,
     status: String,
+    /// Descrizione leggibile della selezione corrente (cartella/file).
+    current_label: String,
+    recent_folder: Option<PathBuf>,
     tools_line: String,
     visual_test: Option<VisualTest>,
 }
@@ -113,7 +121,9 @@ impl Default for AssetBrowser {
             hover_textures: HashMap::new(),
             hovered: None,
             hover_started_at: 0.0,
-            status: "Scegli una cartella e premi Scansiona".into(),
+            status: "Nessun asset caricato".into(),
+            current_label: String::new(),
+            recent_folder: load_recent_folder(),
             tools_line,
             visual_test: None,
         }
@@ -143,20 +153,83 @@ impl AssetBrowser {
 
     fn scan(&mut self, ctx: &egui::Context) {
         let root = PathBuf::from(self.folder.trim());
-        match core_media::scan::scan(&root) {
-            Ok(assets) => {
-                self.status = format!("{} asset in {}", assets.len(), root.display());
-                self.textures = assets.iter().map(|a| load_thumbnail(ctx, a)).collect();
-                self.hover_textures.clear();
-                self.hovered = None;
-                self.assets = assets;
-            }
-            Err(e) => {
-                self.status = format!("Errore scansione: {e}");
+        self.add_paths(ctx, &[root], true);
+    }
+
+    /// Aggiunge cartelle e/o file sfusi alla griglia (core espande e
+    /// deduplica). `replace` svuota la selezione precedente.
+    fn add_paths(&mut self, ctx: &egui::Context, paths: &[PathBuf], replace: bool) {
+        let (mut assets, ignored) = core_media::scan::assets_from_paths(paths);
+        if !replace {
+            let mut merged: Vec<PathBuf> = self.assets.iter().map(|a| a.path.clone()).collect();
+            merged.extend(paths.iter().cloned());
+            let (all, _) = core_media::scan::assets_from_paths(&merged);
+            assets = all;
+        }
+        if assets.is_empty() {
+            self.status =
+                "Nessun file multimediale trovato nella selezione. Prova con video, foto o audio."
+                    .into();
+            if replace {
                 self.assets.clear();
                 self.textures.clear();
                 self.hover_textures.clear();
                 self.hovered = None;
+                self.current_label.clear();
+            }
+            return;
+        }
+        self.textures = assets.iter().map(|a| load_thumbnail(ctx, a)).collect();
+        self.hover_textures.clear();
+        self.hovered = None;
+        self.current_label = if paths.len() == 1 {
+            paths[0].display().to_string()
+        } else {
+            format!("{} elementi selezionati", paths.len())
+        };
+        self.status = if ignored > 0 {
+            format!(
+                "{} asset caricati ({} elementi ignorati: non supportati o illeggibili)",
+                assets.len(),
+                ignored
+            )
+        } else {
+            format!("{} asset caricati", assets.len())
+        };
+        self.assets = assets;
+    }
+
+    fn open_folder_dialog(&mut self, ctx: &egui::Context) {
+        let mut dialog = rfd::FileDialog::new().set_title("Apri cartella media");
+        if let Some(recent) = &self.recent_folder {
+            dialog = dialog.set_directory(recent);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            self.folder = folder.display().to_string();
+            self.recent_folder = Some(folder.clone());
+            save_recent_folder(&folder);
+            self.add_paths(ctx, &[folder], true);
+        }
+    }
+
+    fn add_files_dialog(&mut self, ctx: &egui::Context) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Aggiungi file media")
+            .add_filter(
+                "Media",
+                &[
+                    "mp4", "mkv", "mov", "webm", "avi", "m4v", "mp3", "wav", "flac", "opus", "m4a",
+                    "aac", "ogg", "jpg", "jpeg", "png", "webp", "gif", "avif", "tif", "tiff",
+                    "srt", "vtt", "ass",
+                ],
+            )
+            .add_filter("Tutti i file", &["*"]);
+        if let Some(recent) = &self.recent_folder {
+            dialog = dialog.set_directory(recent);
+        }
+        if let Some(files) = dialog.pick_files() {
+            if !files.is_empty() {
+                self.add_paths(ctx, &files, false);
             }
         }
     }
@@ -264,6 +337,40 @@ impl AssetBrowser {
     }
 }
 
+fn recent_folder_file() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("ancora-media-suite").join("recent-folder.txt"))
+}
+
+fn load_recent_folder() -> Option<PathBuf> {
+    let text = std::fs::read_to_string(recent_folder_file()?).ok()?;
+    let path = PathBuf::from(text.trim());
+    path.is_dir().then_some(path)
+}
+
+fn save_recent_folder(folder: &Path) {
+    if let Some(file) = recent_folder_file() {
+        if let Some(parent) = file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(file, folder.display().to_string());
+    }
+}
+
+/// Doppio click: apre con l'app predefinita del sistema. Argomenti passati
+/// come argv separati, mai interpolati in una shell.
+fn open_with_default_app(path: &Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
 fn load_texture(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
     let img = image::open(path).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
@@ -278,6 +385,10 @@ fn load_texture(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::Tex
 /// Thumbnail dal core (cache su disco) decodificata in texture egui.
 /// Solo video per ora; gli altri tipi mostrano una scheda testuale.
 fn load_thumbnail(ctx: &egui::Context, asset: &ScannedAsset) -> Option<egui::TextureHandle> {
+    if asset.kind == core_project::AssetKind::Image {
+        // Foto sfuse o da cartella: decodifica diretta (jpeg/png).
+        return load_texture(ctx, &asset.path);
+    }
     if asset.kind != core_project::AssetKind::Video {
         return None;
     }
@@ -296,18 +407,69 @@ impl eframe::App for AssetBrowser {
             // Animazione hover: repaint a cadenza frame, non a vuoto.
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        // Drag and drop: file sfusi e cartelle trascinati nella finestra.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        let dragging = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        if !dropped.is_empty() && self.visual_test.is_none() {
+            self.add_paths(&ctx, &dropped, false);
+        }
         egui::Panel::top("bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Cartella:");
-                ui.text_edit_singleline(&mut self.folder);
-                if ui.button("Scansiona").clicked() {
-                    self.scan(&ctx);
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("Ancora Media Suite");
+                if ui
+                    .add(egui::Button::new("Apri cartella...").min_size(egui::vec2(130.0, 32.0)))
+                    .clicked()
+                {
+                    self.open_folder_dialog(&ctx);
+                }
+                if ui
+                    .add(egui::Button::new("Aggiungi file...").min_size(egui::vec2(130.0, 32.0)))
+                    .clicked()
+                {
+                    self.add_files_dialog(&ctx);
+                }
+                if let Some(recent) = self.recent_folder.clone() {
+                    if ui.button("Riapri ultima cartella").clicked() {
+                        self.folder = recent.display().to_string();
+                        self.add_paths(&ctx, &[recent], true);
+                    }
+                }
+                if !self.assets.is_empty() && ui.button("Svuota").clicked() {
+                    self.assets.clear();
+                    self.textures.clear();
+                    self.hover_textures.clear();
+                    self.hovered = None;
+                    self.current_label.clear();
+                    self.status = "Nessun asset caricato".into();
                 }
             });
+            if !self.current_label.is_empty() {
+                ui.label(format!("Selezione: {}", self.current_label));
+            }
             ui.label(&self.status);
-            ui.label(&self.tools_line);
+            ui.small(&self.tools_line);
+            ui.small("Trascina qui file o cartelle, oppure usa i pulsanti. Doppio click su una scheda: apri con l'app predefinita.");
         });
         egui::CentralPanel::default().show(ui, |ui| {
+            if dragging {
+                ui.heading("Rilascia per aggiungere file o cartelle");
+            }
+            if self.assets.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.0);
+                    ui.heading("Nessun media caricato");
+                    ui.label("Premi Apri cartella per scegliere da Esplora file,");
+                    ui.label("Aggiungi file per video o foto sfusi,");
+                    ui.label("oppure trascina file e cartelle in questa finestra.");
+                });
+                return;
+            }
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let cols = ((ui.available_width() / 180.0) as usize).max(1);
                 egui::Grid::new("assets")
@@ -337,12 +499,33 @@ impl eframe::App for AssetBrowser {
                                 let tex = hover_tex
                                     .or_else(|| self.textures.get(i).and_then(|t| t.as_ref()));
                                 let response = match tex {
-                                    Some(tex) => ui.image((tex.id(), egui::vec2(168.0, 95.0))),
-                                    None => ui.allocate_response(
-                                        egui::vec2(168.0, 95.0),
-                                        egui::Sense::hover(),
+                                    Some(tex) => ui.add(
+                                        egui::Image::new((tex.id(), egui::vec2(168.0, 95.0)))
+                                            .sense(egui::Sense::click()),
                                     ),
+                                    None => {
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            egui::vec2(168.0, 95.0),
+                                            egui::Sense::click(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            6.0,
+                                            ui.visuals().faint_bg_color,
+                                        );
+                                        ui.painter().text(
+                                            rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            format!("{:?}", asset.kind),
+                                            egui::FontId::proportional(16.0),
+                                            ui.visuals().text_color(),
+                                        );
+                                        resp
+                                    }
                                 };
+                                if response.double_clicked() {
+                                    open_with_default_app(&asset.path);
+                                }
                                 if response.hovered() {
                                     hovered_now = Some(i);
                                 }
@@ -398,7 +581,9 @@ fn main() -> eframe::Result<()> {
         std::fs::create_dir_all(dir).expect("creazione cartella screenshot");
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 700.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1100.0, 700.0])
+            .with_min_inner_size([560.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(

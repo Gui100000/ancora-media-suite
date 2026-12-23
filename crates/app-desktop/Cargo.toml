@@ -14,3 +14,6 @@ eframe = { version = "=0.38.1", default-features = false, features = [
     "accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11",
 ] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+# Selettori nativi cartella/file (Esplora file su Windows). Verificato
+# 2026-12-23: MIT, 859 stelle, nato 2020-10-10, v0.18.0 2026-11-07.
+rfd = "=0.18.0"

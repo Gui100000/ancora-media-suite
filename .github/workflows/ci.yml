@@ -72,7 +72,7 @@ jobs:
           $hash = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
           if ($hash -ne $env:FFMPEG_SHA256) { throw "SHA-256 mismatch: $hash" }
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-pkg
-      - run: cargo build -p app-desktop
+      - run: cargo build -p app-desktop -p ancora-cli
       - name: Mesa llvmpipe pinnata accanto all'eseguibile (solo CI)
         shell: pwsh
         run: |
@@ -99,6 +99,16 @@ jobs:
           if ($proc.ExitCode -ne 0) { throw "app-desktop exit $($proc.ExitCode)" }
           python scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png
           if ($LASTEXITCODE -ne 0) { throw 'verifica screenshot fallita' }
+      - name: Subsystem PE (GUI senza console, CLI con console) e test OS reale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/check_pe_subsystem.py target/debug/app-desktop.exe:2 target/debug/ancora-cli.exe:3
+          if ($LASTEXITCODE -ne 0) { throw 'subsystem PE errato: console accanto alla GUI' }
+          pwsh -File scripts/windows_os_visual_test.ps1 target/debug/app-desktop.exe visual-fixture visual-out
+          if ($LASTEXITCODE -ne 0) { throw 'OS visual test fallito' }
+          python scripts/verify_screenshot.py visual-out/03-os-grid.png visual-out/04-os-hover.png
+          if ($LASTEXITCODE -ne 0) { throw 'verifica screenshot OS fallita' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

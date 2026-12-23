@@ -1,0 +1,27 @@
+name: Feature request
+description: Proponi una funzione con problema, alternative e criteri di verifica
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema da risolvere
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposta
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternative considerate e perché scartate
+  - type: textarea
+    id: verification
+    attributes:
+      label: Come si verifica che funziona
+      description: Test, screenshot CI, criteri misurabili
+    validations:
+      required: true

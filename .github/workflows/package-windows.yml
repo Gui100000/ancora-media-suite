@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: write
 env:
@@ -24,10 +27,13 @@ env:
   EXIFTOOL_SHA256: e57d6ad01bbfe958f42fecdf9d5ff9aaa8ab6307910fc7a9fef0a34454fabd77
 jobs:
   package:
+    timeout-minutes: 45
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: package-windows }
       - name: Scarica sidecar pinnati e verifica SHA-256
         shell: pwsh
         run: |
@@ -100,6 +106,7 @@ jobs:
         with:
           name: ancora-media-suite-windows-x64
           path: ancora-media-suite-windows-x64.zip
+          retention-days: 7
       - name: Release pubblica (solo su tag)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh

@@ -81,3 +81,15 @@ build statiche; Mesa MIT), asset `mesa-llvmpipe-x64-26.3.3.7z` pinnato
 SHA-256 `4c4480b7378bc82658dcc7c78a8e0a2cff74490f7738e06771678b3f897fae47`
 (calcolato sul download, nessun checksum pubblicato a monte). Solo CI,
 mai nel pacchetto distribuito. Linux Xvfb richiede `libxkbcommon-x11-0`.
+
+## Azioni CI adottate nell'audit ambiente 2026-12-23
+Verifica via API GitHub 2026-12-23 (stelle, nascita, ultimo push, licenza):
+| Azione | Stelle | Nata | Ultimo push | Licenza | Uso |
+|---|---|---|---|---|---|
+| Swatinem/rust-cache v2 | 2.001 | 2020-09-25 | 2026-12-21 | LGPL-3.0 (solo CI, non distribuita/linkata) | Cache cargo |
+| EmbarkStudios/cargo-deny-action v2 | 200 | 2019-12-14 | 2026-11-27 | Apache-2.0 | Advisory/licenze/ban/sorgenti |
+| github/codeql-action v4 | 1.696 | 2020-04-27 | 2026-12-22 | MIT | CodeQL Rust (build-mode none) + Actions, gratuito su repo pubblici |
+| actions/checkout v4 | 9.088 | 2019-07-19 | 2026-12-04 | MIT | Checkout |
+| actions/upload-artifact v4 | 4.286 | 2019-06-18 | 2026-10-07 | MIT | Artifact screenshot/pacchetto |
+| dtolnay/rust-toolchain | 1.619 | 2020-05-02 | 2026-12-10 | MIT | Toolchain Rust |
+Aggiornamenti azioni e crate: Dependabot settimanale raggruppato.

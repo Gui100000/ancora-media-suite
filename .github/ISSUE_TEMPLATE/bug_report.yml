@@ -1,0 +1,38 @@
+name: Bug report
+description: Segnala un difetto con evidenze riproducibili
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Versione / commit
+      description: Tag release o SHA del commit provato
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Ambiente
+      description: OS, versione, GPU/driver se grafico, sidecar rilevati da "ancora-cli tools"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Passi di riproduzione
+      description: Passi minimi e deterministici; file di test sintetici o con licenza libera
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Comportamento effettivo (evidenza)
+      description: Output, log o screenshot reali, non riassunti a memoria
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Comportamento atteso
+    validations:
+      required: true

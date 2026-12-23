@@ -1,8 +1,22 @@
 name: CI
 on: [push, pull_request, workflow_dispatch]
+# Permessi minimi: la CI legge soltanto. La release scrive solo nel
+# workflow Package Windows su tag.
+permissions:
+  contents: read
+# Run obsoleti sullo stesso ref cancellati: niente code di runner sprecate.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  # Build riproducibili e fail-fast su warning inattesi dei build script.
+  RUSTFLAGS: "-D warnings"
 jobs:
   test:
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
@@ -10,19 +24,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
   android-core:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "aarch64-linux-android" }
+      - uses: Swatinem/rust-cache@v2
+        with: { key: android-core }
       - name: Core senza dipendenze desktop deve compilare per Android
         run: cargo check -p core-project -p core-media --target aarch64-linux-android
 
   visual-windows:
+    timeout-minutes: 30
     # Screenshot reale dell'app su runner Windows: cattura dal framebuffer
     # eframe/glow (ViewportCommand::Screenshot), niente cattura OS.
     runs-on: windows-latest
@@ -36,6 +55,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: visual-windows }
       - name: Sidecar FFmpeg pinnato (stesso pin del packaging)
         shell: pwsh
         run: |
@@ -78,13 +99,17 @@ jobs:
           name: screenshot-windows
           path: visual-out/*.png
           if-no-files-found: warn
+          retention-days: 14
 
   visual-linux:
+    timeout-minutes: 20
     # Controllo rapido equivalente sotto Xvfb (stessa cattura framebuffer).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: visual-linux }
       - name: Xvfb e FFmpeg
         run: |
           sudo apt-get update -qq
@@ -102,3 +127,14 @@ jobs:
           name: screenshot-linux
           path: visual-out/*.png
           if-no-files-found: warn
+          retention-days: 14
+
+  supply-chain:
+    # Licenze, advisory, ban e sorgenti delle dipendenze (deny.toml).
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources

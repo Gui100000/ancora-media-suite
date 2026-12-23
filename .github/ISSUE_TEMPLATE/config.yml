@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Vulnerabilità di sicurezza
+    url: https://github.com/Gui100000/ancora-media-suite/security/advisories/new
+    about: Segnalazione privata, mai dettagli sfruttabili in issue pubbliche

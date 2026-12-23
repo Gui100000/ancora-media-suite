@@ -1,0 +1,2 @@
+# MSRV dichiarata: edition 2024 richiede Rust >= 1.85.
+msrv = "1.85.0"

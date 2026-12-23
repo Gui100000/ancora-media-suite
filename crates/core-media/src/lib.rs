@@ -9,6 +9,8 @@ use serde::Deserialize;
 pub mod convert;
 pub mod metafix;
 pub mod scan;
+pub mod thumb;
+pub mod tools;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {

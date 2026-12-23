@@ -98,6 +98,7 @@ struct AssetBrowser {
     recent_folder: Option<PathBuf>,
     tools_line: String,
     visual_test: Option<VisualTest>,
+    pending_initial_scan: bool,
 }
 
 impl Default for AssetBrowser {
@@ -126,6 +127,7 @@ impl Default for AssetBrowser {
             recent_folder: load_recent_folder(),
             tools_line,
             visual_test: None,
+            pending_initial_scan: false,
         }
     }
 }
@@ -147,6 +149,7 @@ impl AssetBrowser {
             });
         } else if let Some(f) = fixture {
             app.folder = f.display().to_string();
+            app.pending_initial_scan = true;
         }
         app
     }
@@ -400,6 +403,10 @@ fn load_thumbnail(ctx: &egui::Context, asset: &ScannedAsset) -> Option<egui::Tex
 impl eframe::App for AssetBrowser {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.pending_initial_scan {
+            self.pending_initial_scan = false;
+            self.scan(&ctx);
+        }
         self.drive_visual_test(&ctx);
         self.ensure_hover_strip(&ctx);
         let now = ctx.input(|i| i.time);

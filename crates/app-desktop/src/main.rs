@@ -322,10 +322,14 @@ impl eframe::App for AssetBrowser {
                                 // del core finche' il mouse resta sulla scheda.
                                 let hover_tex = if self.hovered == Some(i) {
                                     self.hover_textures.get(&i).and_then(|frames| {
-                                        frames.get(hover_frame_index(
-                                            now - self.hover_started_at,
-                                            frames.len(),
-                                        ))
+                                        // In test visivo tempo congelato: frame
+                                        // deterministico indipendente dai tempi CI.
+                                        let elapsed = if self.visual_test.is_some() {
+                                            1.9
+                                        } else {
+                                            now - self.hover_started_at
+                                        };
+                                        frames.get(hover_frame_index(elapsed, frames.len()))
                                     })
                                 } else {
                                     None

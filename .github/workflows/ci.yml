@@ -21,7 +21,7 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -60,7 +60,7 @@ jobs:
       MESA_URL: https://github.com/mmozeiko/build-mesa/releases/download/26.3.3/mesa-llvmpipe-x64-26.3.3.7z
       MESA_SHA256: 4c4480b7378bc82658dcc7c78a8e0a2cff74490f7738e06771678b3f897fae47
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -122,7 +122,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'OS visual test fallito' }
           python scripts/verify_screenshot.py visual-out/03-os-grid.png visual-out/04-os-hover.png
           if ($LASTEXITCODE -ne 0) { throw 'verifica screenshot OS fallita' }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: screenshot-windows
@@ -135,7 +135,7 @@ jobs:
     # Controllo rapido equivalente sotto Xvfb (stessa cattura framebuffer).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -152,7 +152,7 @@ jobs:
           timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" \
             ./target/debug/app-desktop --folder visual-fixture --screenshot-dir visual-out
           python3 scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png visual-out/03-player.png visual-out/04-editor.png visual-out/05-tools.png
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: screenshot-linux
@@ -165,7 +165,7 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2

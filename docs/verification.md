@@ -42,3 +42,9 @@ rustc/cargo 1.100.1, target windows-msvc e aarch64-linux-android installati,
 FFmpeg/ffprobe 9.1, ExifTool 12.76, yt-dlp 2026.12.12 (venv dedicato),
 gh 2.102.0 (non autenticato: si usa il connettore GitHub), git 2.43.0.
 Build Windows reale via GitHub Actions `windows-latest`.
+
+## Dipendenze UI adottate 2026-12-23
+| Crate | Versione pinnata | Download crates.io | Nato | Aggiornato | Licenza |
+|---|---|---|---|---|---|
+| eframe/egui | =0.38.1 | 30,3M / 38,4M | 2021 / 2020 | 2026-12-15 | MIT OR Apache-2.0 |
+| image (solo jpeg/png) | =0.25.10 | 308,7M | 2014 | 2026-03-10 | MIT OR Apache-2.0 |

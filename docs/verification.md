@@ -74,3 +74,10 @@ crates.io nato 2024-12-16, 3,5M download, MIT OR Apache-2.0) rimandato
 perché headless senza finestra/sidecar reali; FlaUI/WinAppDriver scartati
 (canvas egui, UI Automation quasi vuota); cattura OS scartata per
 fragilità su runner. Dettaglio in `docs/visual-testing.md`.
+Runner Windows: OpenGL Microsoft 1.1, egui_glow richiede 2.0+ (evidenza
+run CI 51341016895). In CI si affianca all'eseguibile Mesa llvmpipe
+software da mmozeiko/build-mesa 26.3.3 (repo nato 2021-12-15, 157 stelle,
+build statiche; Mesa MIT), asset `mesa-llvmpipe-x64-26.3.3.7z` pinnato
+SHA-256 `4c4480b7378bc82658dcc7c78a8e0a2cff74490f7738e06771678b3f897fae47`
+(calcolato sul download, nessun checksum pubblicato a monte). Solo CI,
+mai nel pacchetto distribuito. Linux Xvfb richiede `libxkbcommon-x11-0`.

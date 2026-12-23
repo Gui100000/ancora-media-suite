@@ -29,6 +29,10 @@ jobs:
     env:
       FFMPEG_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-22-12-44/ffmpeg-n9.1-55-g7b14643730-win64-gpl-9.1.zip
       FFMPEG_SHA256: 09f222b108e971bc9da1b045fb288b42067df26727a74ca68e6897b4a14357bd
+      # Il runner Windows ha solo OpenGL 1.1 Microsoft: Mesa llvmpipe
+      # software accanto all'eseguibile, solo in CI, mai nel pacchetto.
+      MESA_URL: https://github.com/mmozeiko/build-mesa/releases/download/26.3.3/mesa-llvmpipe-x64-26.3.3.7z
+      MESA_SHA256: 4c4480b7378bc82658dcc7c78a8e0a2cff74490f7738e06771678b3f897fae47
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -42,6 +46,17 @@ jobs:
           if ($hash -ne $env:FFMPEG_SHA256) { throw "SHA-256 mismatch: $hash" }
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-pkg
       - run: cargo build -p app-desktop
+      - name: Mesa llvmpipe pinnata accanto all'eseguibile (solo CI)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -L --fail --retry 3 -o mesa.7z $env:MESA_URL
+          if ($LASTEXITCODE -ne 0) { throw 'download Mesa fallito' }
+          $hash = (Get-FileHash mesa.7z -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:MESA_SHA256) { throw "SHA-256 Mesa mismatch: $hash" }
+          7z e mesa.7z -omesa opengl32.dll -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'estrazione Mesa fallita' }
+          Copy-Item mesa/opengl32.dll target/debug/
       - name: Fixture sintetica e screenshot
         shell: pwsh
         run: |
@@ -73,7 +88,7 @@ jobs:
       - name: Xvfb e FFmpeg
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb ffmpeg libgl1-mesa-dri
+          sudo apt-get install -y -qq xvfb ffmpeg libgl1-mesa-dri libxkbcommon-x11-0
       - run: cargo build -p app-desktop
       - name: Fixture sintetica e screenshot
         run: |

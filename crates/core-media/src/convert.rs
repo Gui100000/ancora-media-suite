@@ -139,7 +139,9 @@ pub fn convert_spec(
         });
     }
     let mut cmd = Command::new(crate::tools::resolve(crate::tools::Tool::Ffmpeg));
-    cmd.args(["-v", "error", "-i"])
+    // +genpts: contenitori senza timestamp (es. AVI con AAC) altrimenti
+    // falliscono in remux verso Matroska ("unknown timestamp").
+    cmd.args(["-v", "error", "-fflags", "+genpts", "-i"])
         .arg(input)
         .args(&spec.ffmpeg_args);
     cmd.arg(if overwrite { "-y" } else { "-n" }).arg(&out);
@@ -151,6 +153,8 @@ pub fn convert_spec(
         }
     })?;
     if !res.status.success() {
+        // Mai lasciare un output parziale che blocca il retry.
+        let _ = std::fs::remove_file(&out);
         return Err(MediaError::Probe {
             path: input.display().to_string(),
             stderr: String::from_utf8_lossy(&res.stderr).trim().to_string(),

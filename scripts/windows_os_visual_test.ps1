@@ -90,8 +90,18 @@ try {
     $x = $rect.L + 452
     $y = $rect.T + 205
     [Win32]::mouse_event(0x8001, [int]($x * 65535 / [Windows.Forms.Screen]::PrimaryScreen.Bounds.Width), [int]($y * 65535 / [Windows.Forms.Screen]::PrimaryScreen.Bounds.Height), 0, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 4000  # strip hover generata + frame avanzato
+    Start-Sleep -Milliseconds 2600  # frame hover avanzato, diverso da thumbnail
     Save-Screen (Join-Path $OutDir '04-os-hover.png')
+    # Il ciclo hover (5 frame, 0,6 s ciascuno) puo' ricadere sul frame
+    # blu della thumbnail statica: se lo shot e' identico alla griglia,
+    # ricattura dopo 700 ms sul frame successivo del ciclo.
+    $gridHash = (Get-FileHash (Join-Path $OutDir '03-os-grid.png')).Hash
+    $hoverHash = (Get-FileHash (Join-Path $OutDir '04-os-hover.png')).Hash
+    if ($gridHash -eq $hoverHash) {
+        Write-Host 'hover coincidente con thumbnail: ricattura sul frame successivo'
+        Start-Sleep -Milliseconds 700
+        Save-Screen (Join-Path $OutDir '04-os-hover.png')
+    }
 }
 finally {
     if (-not $proc.HasExited) { $proc.Kill() }

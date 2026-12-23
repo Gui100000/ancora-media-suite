@@ -132,3 +132,18 @@ dipendenza, nessun linking GPL). Su Linux cpal richiede libasound2-dev
 a build-time (job CI aggiornati); a runtime senza device audio il
 player degrada a wall clock in muto, dichiarato in UI. Architettura in
 docs/adr/0003-player-sidecar-cpal.md, limiti in docs/player.md.
+
+## Editor Stadio 2 (2026-12-23)
+Nessuna dipendenza nuova (Rust o azioni CI): modello, builder export e
+progetto JSON in `core-media::editor` con serde/serde_json gia' in
+workspace; export via sidecar FFmpeg gia' pinnato (filter_complex
+trim/concat/drawtext/amix, nessun linking GPL). Testo drawtext usa un
+font di sistema in percorso noto (Windows Arial/Segoe UI/Calibri in
+`C:\Windows\Fonts`, Linux DejaVu/Noto/Liberation): nessun font
+impacchettato o scaricato; se font o filtro drawtext (libfreetype del
+sidecar) mancano, export con testo bloccato con errore esplicito.
+Prova reale in CI: job test Linux installa ffmpeg + fonts-dejavu-core
+dai repository Ubuntu del runner; job visual-windows esegue
+l'integrazione editor col sidecar pinnato e Arial di sistema.
+Architettura in docs/adr/0004-editor-export-sidecar.md, limiti in
+docs/editor.md.

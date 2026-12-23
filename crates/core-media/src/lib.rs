@@ -7,6 +7,7 @@ use std::process::Command;
 use serde::Deserialize;
 
 pub mod convert;
+pub mod editor;
 pub mod metafix;
 pub mod player;
 pub mod preset;
@@ -28,6 +29,8 @@ pub enum MediaError {
     Player(String),
     #[error("preset non valido: {0}")]
     InvalidPreset(String),
+    #[error("editor: {0}")]
+    Editor(String),
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -19,7 +19,9 @@ Fatto e verificato in locale:
   versionato e validazione (import preset = fonte fidata: gli argomenti
   FFmpeg vengono eseguiti localmente)
 - `app-desktop`: asset browser egui/eframe sopra il core (griglia, thumbnail,
-  hover-preview animata dai frame hover-strip del core)
+  hover-preview animata dai frame hover-strip del core), player integrato
+  (FFmpeg sidecar + cpal) ed editor essenziale (timeline trim/split/testo/
+  audio, export social 1080p/720p via sidecar, progetto JSON; docs/editor.md)
 - sidecar risolti anche da `tools/` accanto all'eseguibile (layout pacchetto)
 - CI GitHub Actions: test Windows + Ubuntu, check Android del core;
   workflow `Package Windows` con sidecar pinnati e SHA-256 verificato

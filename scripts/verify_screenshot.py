@@ -6,7 +6,7 @@ fallisce se lo screenshot e' piccolo, quasi monocromatico (schermo
 nero/bianco), senza colori saturi (miniatura video assente) o se
 griglia e hover sono identici (hover-preview non cambiata).
 
-Uso: verify_screenshot.py <01-grid.png> <02-hover.png> [03-player.png]
+Uso: verify_screenshot.py <01-grid.png> <02-hover.png> [03-player.png] [04-editor.png]
 """
 import struct
 import sys
@@ -105,6 +105,25 @@ def main():
                      if a[i:i + 3] != px[i:i + 3])
         print(f"pixel diversi griglia vs player: {diff_p / total:.2%}")
         assert diff_p / total > 0.05, "player identico alla griglia: vista non aperta"
+    if len(sys.argv) > 4:
+        # Editor: anteprima frame colorata + timeline/testo/export,
+        # diverso da griglia e player.
+        editor = stats(sys.argv[4])
+        _, _, bpp_e, px_e = editor
+        saturated_e = total_e = 0
+        for i in range(0, len(px_e), bpp_e * 7):
+            r, g, b = px_e[i], px_e[i + 1], px_e[i + 2]
+            if max(r, g, b) - min(r, g, b) > 120:
+                saturated_e += 1
+            total_e += 1
+        frac_e = saturated_e / total_e
+        print(f"editor: pixel saturi={frac_e:.2%} (anteprima frame attesa > 3%)")
+        assert frac_e > 0.03, "editor: anteprima frame assente o troppo piccola"
+        assert editor[:3] == grid[:3], "dimensioni editor/griglia diverse"
+        diff_e = sum(1 for i in range(0, len(a), bpp * 7)
+                     if a[i:i + 3] != px_e[i:i + 3])
+        print(f"pixel diversi griglia vs editor: {diff_e / total:.2%}")
+        assert diff_e / total > 0.05, "editor identico alla griglia: vista non aperta"
     print("verifica screenshot OK")
 
 

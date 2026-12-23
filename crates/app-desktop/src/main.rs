@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use core_media::editor::{
+    EditorProject, ExportPreset, TextOverlay, TextPosition, build_export_plan,
+    export_with_progress, find_font, frame_at,
+};
 use core_media::player::{AudioTap, PlayerEngine, Playlist, SPEEDS, format_time};
 use core_media::scan::ScannedAsset;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -47,6 +51,7 @@ enum VisualStage {
     GridShot,
     HoverShot,
     PlayerShot,
+    EditorShot,
     Done,
 }
 
@@ -55,6 +60,7 @@ struct VisualShared {
     grid_done: bool,
     hover_done: bool,
     player_done: bool,
+    editor_done: bool,
     error: Option<String>,
 }
 
@@ -63,7 +69,7 @@ const VISUAL_TIMEOUT_SECS: u64 = 60;
 /// caricate in modo sincrono, bastano pochi pass per layout e upload GPU.
 const VISUAL_SETTLE_FRAMES: u32 = 10;
 
-/// kind: 0=griglia, 1=hover, 2=player.
+/// kind: 0=griglia, 1=hover, 2=player, 3=editor.
 fn save_screenshot_png(
     shared: &Arc<Mutex<VisualShared>>,
     path: PathBuf,
@@ -80,6 +86,7 @@ fn save_screenshot_png(
             Ok(()) => match kind {
                 1 => guard.hover_done = true,
                 2 => guard.player_done = true,
+                3 => guard.editor_done = true,
                 _ => guard.grid_done = true,
             },
             Err(e) => guard.error = Some(e),
@@ -91,6 +98,114 @@ fn save_screenshot_png(
 enum View {
     Library,
     Player,
+    Editor,
+}
+
+/// Stato export editor condiviso col thread che esegue il sidecar.
+#[derive(Clone, Default)]
+struct ExportUiState {
+    running: bool,
+    progress: f32,
+    message: String,
+    command: String,
+}
+
+/// Stato UI dell'editor: modello, operazioni ed export stanno in
+/// core-media::editor; qui solo selezione, playhead, texture anteprima
+/// frame-based e presentazione.
+struct EditorUi {
+    project: EditorProject,
+    selected: usize,
+    playhead_secs: f64,
+    preview_texture: Option<egui::TextureHandle>,
+    preview_key: String,
+    /// Punto di trim da mostrare in anteprima (clip, istante sorgente).
+    preview_override: Option<(usize, f64)>,
+    last_preview_refresh: Instant,
+    preset: ExportPreset,
+    status: String,
+    font: Option<PathBuf>,
+    export_state: Arc<Mutex<ExportUiState>>,
+}
+
+impl Default for EditorUi {
+    fn default() -> Self {
+        Self {
+            project: EditorProject::default(),
+            selected: 0,
+            playhead_secs: 0.0,
+            preview_texture: None,
+            preview_key: String::new(),
+            preview_override: None,
+            last_preview_refresh: Instant::now() - Duration::from_secs(1),
+            preset: ExportPreset::Social1080p,
+            status: String::new(),
+            font: find_font(),
+            export_state: Arc::new(Mutex::new(ExportUiState::default())),
+        }
+    }
+}
+
+impl EditorUi {
+    /// Clip e istante sorgente da mostrare in anteprima: punto di trim
+    /// se impostato, altrimenti playhead sulla timeline.
+    fn preview_point(&self) -> Option<(usize, f64)> {
+        if let Some((index, secs)) = self.preview_override
+            && index < self.project.clips.len()
+        {
+            return Some((index, secs));
+        }
+        self.project.clip_at_timeline(self.playhead_secs)
+    }
+
+    /// Ricarica il frame reale di anteprima dal core se il punto e'
+    /// cambiato (throttle durante il trascinamento degli slider).
+    fn refresh_preview(&mut self, ctx: &egui::Context, force: bool) {
+        let Some((index, secs)) = self.preview_point() else {
+            return;
+        };
+        let clip = &self.project.clips[index];
+        let key = format!("{}|{secs:.2}", clip.source);
+        if key == self.preview_key {
+            return;
+        }
+        if !force && self.last_preview_refresh.elapsed() < Duration::from_millis(150) {
+            ctx.request_repaint_after(Duration::from_millis(160));
+            return;
+        }
+        self.last_preview_refresh = Instant::now();
+        self.preview_key = key;
+        if let Some(frame) = frame_at(Path::new(&clip.source), secs, 640) {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [frame.width as usize, frame.height as usize],
+                &frame.rgba,
+            );
+            match &mut self.preview_texture {
+                Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                None => {
+                    self.preview_texture = Some(ctx.load_texture(
+                        "editor-preview",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ))
+                }
+            }
+        }
+    }
+
+    fn clamp_selection(&mut self) {
+        if self.selected >= self.project.clips.len() {
+            self.selected = self.project.clips.len().saturating_sub(1);
+        }
+        self.playhead_secs = self
+            .playhead_secs
+            .clamp(0.0, self.project.total_duration_secs());
+        if let Some((index, _)) = self.preview_override
+            && index >= self.project.clips.len()
+        {
+            self.preview_override = None;
+        }
+    }
 }
 
 /// Stato UI del player: il motore e la logica stanno in core-media,
@@ -121,6 +236,7 @@ struct AssetBrowser {
     pending_initial_scan: bool,
     view: View,
     player: Option<PlayerUi>,
+    editor: EditorUi,
     /// Tap PCM condiviso col callback cpal (produttore: core).
     audio_tap: AudioTap,
     /// Stream cpal tenuto vivo; None = nessun device (CI, muto).
@@ -160,6 +276,7 @@ impl Default for AssetBrowser {
             pending_initial_scan: false,
             view: View::Library,
             player: None,
+            editor: EditorUi::default(),
             audio_tap: AudioTap::new(),
             audio_stream: None,
             audio_rate: 48_000,
@@ -681,6 +798,7 @@ impl AssetBrowser {
         });
 
         let mut step: Option<bool> = None;
+        let mut editor_request = false;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
@@ -744,6 +862,14 @@ impl AssetBrowser {
                 }
             }
             ui.separator();
+            let editor_label = if is_video {
+                "Aggiungi a timeline"
+            } else {
+                "Imposta audio editor"
+            };
+            if ui.button(editor_label).clicked() {
+                editor_request = true;
+            }
             let fs_label = if self.fullscreen {
                 "Esci da schermo intero"
             } else {
@@ -785,10 +911,618 @@ impl AssetBrowser {
             let autoplay = self.player.as_ref().is_some_and(|p| p.engine.state.playing);
             self.playlist_step(ctx, forward, autoplay);
         }
+        if editor_request {
+            let current = self
+                .player
+                .as_ref()
+                .and_then(|p| p.playlist.current().map(Path::to_path_buf));
+            if let Some(path) = current {
+                if is_video {
+                    self.add_to_timeline(&path);
+                } else {
+                    self.set_editor_audio(&path);
+                }
+            }
+        }
     }
 }
 
 impl AssetBrowser {
+    /// Aggiunge un video alla timeline editor (probe e modello nel core)
+    /// e mostra l'editor. Da griglia e da player.
+    fn add_to_timeline(&mut self, path: &Path) {
+        match core_media::editor::clip_info(path) {
+            Ok(info) if info.has_video => {
+                match self
+                    .editor
+                    .project
+                    .add_clip(path, info.duration_secs, info.has_audio)
+                {
+                    Ok(_) => {
+                        let last = self.editor.project.clips.len() - 1;
+                        self.editor.selected = last;
+                        self.editor.playhead_secs = self.editor.project.clip_timeline_start(last);
+                        self.editor.preview_override = None;
+                        self.editor.status = format!(
+                            "Aggiunta a timeline: {} (totale {})",
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            format_time(self.editor.project.total_duration_secs())
+                        );
+                        if let Some(player) = &mut self.player {
+                            player.engine.pause();
+                        }
+                        self.view = View::Editor;
+                    }
+                    Err(e) => self.editor.status = format!("{e}"),
+                }
+            }
+            Ok(_) => {
+                self.editor.status =
+                    "Solo i video vanno in timeline; per l'audio usa Imposta audio editor".into();
+                self.view = View::Editor;
+            }
+            Err(e) => {
+                self.editor.status = format!("Lettura file fallita: {e}");
+                self.view = View::Editor;
+            }
+        }
+    }
+
+    /// Imposta la traccia audio separata dell'editor da libreria/player.
+    fn set_editor_audio(&mut self, path: &Path) {
+        match core_media::editor::clip_info(path) {
+            Ok(info) if info.has_audio => {
+                match self
+                    .editor
+                    .project
+                    .set_audio_track(path, info.duration_secs)
+                {
+                    Ok(()) => {
+                        self.editor.status = format!(
+                            "Traccia audio editor: {}",
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        );
+                    }
+                    Err(e) => self.editor.status = format!("{e}"),
+                }
+            }
+            Ok(_) => self.editor.status = "Il file non ha una traccia audio".into(),
+            Err(e) => self.editor.status = format!("Lettura file fallita: {e}"),
+        }
+        self.view = View::Editor;
+    }
+
+    /// Vista editor: anteprima frame-based + timeline + export.
+    /// Solo presentazione; modello/operazioni/export nel core.
+    fn show_editor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.editor.clamp_selection();
+        self.editor.refresh_preview(ctx, false);
+        let ed = &mut self.editor;
+        ui.horizontal(|ui| {
+            ui.heading("Editor");
+            ui.label(format!(
+                "{} clip | durata totale {}",
+                ed.project.clips.len(),
+                format_time(ed.project.total_duration_secs())
+            ));
+        });
+        if !ed.status.is_empty() {
+            ui.label(&ed.status);
+        }
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(530.0);
+                editor_preview(ed, ui);
+                editor_playhead(ed, ui);
+                ui.separator();
+                editor_export(ed, ui, ctx);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("editor-side")
+                    .show(ui, |ui| {
+                        editor_timeline(ed, ui);
+                    });
+            });
+        });
+    }
+}
+
+/// Anteprima composizione frame-based dichiarata: frame reale al
+/// playhead/punto trim + testo disegnato da egui. Non e' riproduzione
+/// in tempo reale della timeline (limite in docs/editor.md).
+fn editor_preview(ed: &mut EditorUi, ui: &mut egui::Ui) {
+    let width = ui.available_width().min(530.0);
+    let height = width * 9.0 / 16.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, egui::Color32::BLACK);
+    if ed.project.clips.is_empty() {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Timeline vuota: dalla Libreria premi\nAggiungi a timeline su un video",
+            egui::FontId::proportional(16.0),
+            egui::Color32::WHITE,
+        );
+        return;
+    }
+    if let Some(tex) = &ed.preview_texture {
+        let [tw, th] = tex.resolution();
+        let scale = (rect.width() / tw as f32).min(rect.height() / th as f32);
+        let size = egui::vec2(tw as f32 * scale, th as f32 * scale);
+        let img_rect = egui::Rect::from_center_size(rect.center(), size);
+        painter.image(
+            tex.id(),
+            img_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    }
+    if let Some((index, _)) = ed.preview_point()
+        && let Some(text) = ed.project.effective_text(index)
+    {
+        let font_size = (text.size_px as f32 * rect.height() / 1080.0).max(12.0);
+        let color = parse_hex_color(&text.color_hex);
+        let y = match text.position {
+            TextPosition::Top => rect.top() + rect.height() * 0.05 + font_size / 2.0,
+            TextPosition::Center => rect.center().y,
+            TextPosition::Bottom => rect.bottom() - rect.height() * 0.05 - font_size / 2.0,
+        };
+        let pos = egui::pos2(rect.center().x, y);
+        let galley = painter.layout_no_wrap(
+            text.text.trim().to_string(),
+            egui::FontId::proportional(font_size),
+            color,
+        );
+        let text_rect = egui::Rect::from_center_size(pos, galley.size()).expand(6.0);
+        painter.rect_filled(
+            text_rect,
+            4.0,
+            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+        );
+        painter.galley(pos - galley.size() / 2.0, galley, egui::Color32::WHITE);
+    }
+    ui.small(
+        "Anteprima frame-based: frame reale al playhead o al punto di trim, \
+         testo disegnato sopra. Non e' riproduzione composizione in tempo reale.",
+    );
+}
+
+fn parse_hex_color(hex: &str) -> egui::Color32 {
+    let h = hex.trim().trim_start_matches('#');
+    let value = u32::from_str_radix(h, 16).unwrap_or(0xFF_FFFF);
+    egui::Color32::from_rgb(
+        ((value >> 16) & 0xFF) as u8,
+        ((value >> 8) & 0xFF) as u8,
+        (value & 0xFF) as u8,
+    )
+}
+
+fn editor_playhead(ed: &mut EditorUi, ui: &mut egui::Ui) {
+    let total = ed.project.total_duration_secs();
+    ui.horizontal(|ui| {
+        ui.label(format!("Playhead {}", format_time(ed.playhead_secs)));
+        let slider_w = (ui.available_width() - 70.0).max(120.0);
+        let resp = ui.add_sized(
+            [slider_w, 20.0],
+            egui::Slider::new(&mut ed.playhead_secs, 0.0..=total.max(0.1)).show_value(false),
+        );
+        if resp.changed() {
+            ed.preview_override = None;
+            if let Some((index, _)) = ed.project.clip_at_timeline(ed.playhead_secs) {
+                ed.selected = index;
+            }
+        }
+        ui.label(format_time(total));
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !ed.project.clips.is_empty(),
+                egui::Button::new("Dividi al playhead"),
+            )
+            .clicked()
+        {
+            match ed.project.split_at_timeline(ed.playhead_secs) {
+                Ok(index) => {
+                    ed.selected = index;
+                    ed.preview_override = None;
+                    ed.status =
+                        format!("Clip divisa al playhead {}", format_time(ed.playhead_secs));
+                }
+                Err(e) => ed.status = format!("{e}"),
+            }
+        }
+        if ui.button("Salva progetto JSON...").clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Salva progetto editor")
+                .set_file_name("progetto-editor.json")
+                .add_filter("JSON", &["json"])
+                .save_file()
+            {
+                ed.status = match ed.project.save_to(&path) {
+                    Ok(()) => format!("Progetto salvato: {}", path.display()),
+                    Err(e) => format!("Salvataggio fallito: {e}"),
+                };
+            }
+        }
+        if ui.button("Carica progetto JSON...").clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Carica progetto editor")
+                .add_filter("JSON", &["json"])
+                .pick_file()
+            {
+                match EditorProject::load_from(&path) {
+                    Ok(project) => {
+                        ed.project = project;
+                        ed.selected = 0;
+                        ed.playhead_secs = 0.0;
+                        ed.preview_override = None;
+                        ed.preview_key.clear();
+                        ed.status = format!("Progetto caricato: {}", path.display());
+                    }
+                    Err(e) => ed.status = format!("Caricamento fallito: {e}"),
+                }
+            }
+        }
+    });
+}
+
+const TEXT_COLORS: [(&str, &str); 5] = [
+    ("Bianco", "FFFFFF"),
+    ("Nero", "000000"),
+    ("Giallo", "FFD400"),
+    ("Rosso", "FF3B30"),
+    ("Ciano", "00D4FF"),
+];
+
+fn text_controls(ui: &mut egui::Ui, label: &str, slot: &mut Option<TextOverlay>) {
+    let mut enabled = slot.is_some();
+    if ui.checkbox(&mut enabled, label).changed() {
+        *slot = enabled.then(TextOverlay::default);
+    }
+    if let Some(text) = slot {
+        ui.horizontal(|ui| {
+            ui.label("Testo");
+            ui.text_edit_singleline(&mut text.text);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Posizione");
+            for position in TextPosition::all() {
+                ui.radio_value(&mut text.position, position, position.label());
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Dimensione");
+            ui.add(egui::Slider::new(&mut text.size_px, 16..=120).suffix(" px"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Colore");
+            for (name, hex) in TEXT_COLORS {
+                if ui.selectable_label(text.color_hex == hex, name).clicked() {
+                    text.color_hex = hex.to_string();
+                }
+            }
+        });
+    }
+}
+
+fn editor_timeline(ed: &mut EditorUi, ui: &mut egui::Ui) {
+    ui.heading("Timeline");
+    if ed.project.clips.is_empty() {
+        ui.label("Nessuna clip. Aggiungi video dalla Libreria o dal Player.");
+    }
+    enum Action {
+        Select(usize),
+        Move(usize, isize),
+        Duplicate(usize),
+        Remove(usize),
+    }
+    let mut action: Option<Action> = None;
+    for (i, clip) in ed.project.clips.iter().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(ed.selected == i, format!("{}. {}", i + 1, clip.file_name()))
+                .clicked()
+            {
+                action = Some(Action::Select(i));
+            }
+            ui.small(format!(
+                "trim {:.1}-{:.1} s | {:.1} s{}",
+                clip.trim_start_secs,
+                clip.trim_end_secs,
+                clip.duration_secs(),
+                if clip.muted { " | muto" } else { "" }
+            ));
+            if ui.small_button("Su").clicked() {
+                action = Some(Action::Move(i, -1));
+            }
+            if ui.small_button("Giu'").clicked() {
+                action = Some(Action::Move(i, 1));
+            }
+            if ui.small_button("Duplica").clicked() {
+                action = Some(Action::Duplicate(i));
+            }
+            if ui.small_button("Rimuovi").clicked() {
+                action = Some(Action::Remove(i));
+            }
+        });
+    }
+    match action {
+        Some(Action::Select(i)) => {
+            ed.selected = i;
+            ed.playhead_secs = ed.project.clip_timeline_start(i);
+            ed.preview_override = None;
+        }
+        Some(Action::Move(i, delta)) => {
+            if ed.project.move_clip(i, delta) {
+                ed.selected = (i as isize + delta) as usize;
+                ed.preview_override = None;
+            }
+        }
+        Some(Action::Duplicate(i)) => match ed.project.duplicate_clip(i) {
+            Ok(_) => {
+                ed.selected = i + 1;
+                ed.status = "Clip duplicata".into();
+            }
+            Err(e) => ed.status = format!("{e}"),
+        },
+        Some(Action::Remove(i)) => match ed.project.remove_clip(i) {
+            Ok(_) => {
+                ed.preview_override = None;
+                ed.status = "Clip rimossa".into();
+            }
+            Err(e) => ed.status = format!("{e}"),
+        },
+        None => {}
+    }
+    ed.clamp_selection();
+
+    if let Some(clip) = ed.project.clips.get(ed.selected).cloned() {
+        ui.separator();
+        ui.heading(format!("Clip {}: {}", ed.selected + 1, clip.file_name()));
+        let (mut start, mut end) = (clip.trim_start_secs, clip.trim_end_secs);
+        let mut trim_changed: Option<f64> = None;
+        ui.horizontal(|ui| {
+            ui.label("Trim inizio");
+            let r1 = ui.add(
+                egui::Slider::new(&mut start, 0.0..=clip.source_duration_secs).show_value(false),
+            );
+            let r2 = ui.add(
+                egui::DragValue::new(&mut start)
+                    .speed(0.05)
+                    .range(0.0..=clip.source_duration_secs)
+                    .suffix(" s"),
+            );
+            if r1.changed() || r2.changed() {
+                trim_changed = Some(start);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Trim fine");
+            let r1 = ui.add(
+                egui::Slider::new(&mut end, 0.0..=clip.source_duration_secs).show_value(false),
+            );
+            let r2 = ui.add(
+                egui::DragValue::new(&mut end)
+                    .speed(0.05)
+                    .range(0.0..=clip.source_duration_secs)
+                    .suffix(" s"),
+            );
+            if r1.changed() || r2.changed() {
+                trim_changed = Some((end - 0.05).max(0.0));
+            }
+        });
+        if let Some(preview_secs) = trim_changed {
+            match ed.project.set_trim(ed.selected, start, end) {
+                Ok(()) => {
+                    // Anteprima frame reale esattamente al punto di trim.
+                    ed.preview_override = Some((ed.selected, preview_secs));
+                    ed.status.clear();
+                }
+                Err(e) => ed.status = format!("{e}"),
+            }
+        }
+        let selected = ed.selected;
+        ui.horizontal(|ui| {
+            ui.label("Volume clip");
+            ui.add(
+                egui::Slider::new(&mut ed.project.clips[selected].volume, 0.0..=1.5)
+                    .show_value(true),
+            );
+            ui.checkbox(&mut ed.project.clips[selected].muted, "Muto");
+        });
+        text_controls(
+            ui,
+            "Testo su questa clip",
+            &mut ed.project.clips[selected].text,
+        );
+    }
+
+    ui.separator();
+    text_controls(
+        ui,
+        "Testo globale (tutto il video)",
+        &mut ed.project.global_text,
+    );
+
+    ui.separator();
+    ui.heading("Traccia audio separata");
+    match &mut ed.project.audio {
+        Some(audio) => {
+            ui.label(audio.file_name());
+            ui.horizontal(|ui| {
+                ui.label("Volume audio");
+                ui.add(egui::Slider::new(&mut audio.volume, 0.0..=1.5).show_value(true));
+                ui.checkbox(&mut audio.muted, "Muto");
+            });
+            if ui.button("Rimuovi traccia audio").clicked() {
+                ed.project.audio = None;
+                ed.status = "Traccia audio rimossa".into();
+            }
+        }
+        None => {
+            ui.label(
+                "Nessuna: dalla Libreria premi Audio editor su un file audio. \
+                 In export viene mixata (amix) con l'audio delle clip.",
+            );
+        }
+    }
+}
+
+fn editor_export(ed: &mut EditorUi, ui: &mut egui::Ui, ctx: &egui::Context) {
+    ui.heading("Export social");
+    ui.horizontal(|ui| {
+        for preset in ExportPreset::all() {
+            ui.radio_value(&mut ed.preset, preset, preset.label());
+        }
+    });
+    match &ed.font {
+        Some(font) => ui.small(format!("Font testo (sistema): {}", font.display())),
+        None => ui.small(
+            "Nessun font di sistema trovato: export con testo disabilitato \
+             (errore esplicito, mai testo scartato in silenzio).",
+        ),
+    };
+    // Comando FFmpeg trasparente, mostrato prima dell'export.
+    let plan = build_export_plan(
+        &ed.project,
+        ed.preset,
+        Path::new("export.mp4"),
+        ed.font.as_deref(),
+    );
+    egui::ScrollArea::both()
+        .id_salt("export-command")
+        .max_height(58.0)
+        .show(ui, |ui| match &plan {
+            Ok(plan) => {
+                ui.monospace(&plan.display_command);
+            }
+            Err(e) => {
+                ui.label(format!("Export non pronto: {e}"));
+            }
+        });
+    let state = ed
+        .export_state
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if state.running {
+        ctx.request_repaint_after(Duration::from_millis(100));
+        ui.add(egui::ProgressBar::new(state.progress).show_percentage());
+    }
+    if !state.message.is_empty() {
+        ui.label(&state.message);
+    }
+    let can_export = !state.running && plan.is_ok();
+    if ui
+        .add_enabled(
+            can_export,
+            egui::Button::new("Esporta MP4...").min_size(egui::vec2(150.0, 32.0)),
+        )
+        .clicked()
+        && let Some(path) = rfd::FileDialog::new()
+            .set_title("Esporta video MP4")
+            .set_file_name("export.mp4")
+            .add_filter("MP4", &["mp4"])
+            .save_file()
+    {
+        let output = path.with_extension("mp4");
+        let project = ed.project.clone();
+        let preset = ed.preset;
+        let font = ed.font.clone();
+        let shared = Arc::clone(&ed.export_state);
+        if let Ok(mut guard) = shared.lock() {
+            guard.running = true;
+            guard.progress = 0.0;
+            guard.message = format!("Export in corso: {}", output.display());
+            guard.command = plan
+                .as_ref()
+                .map(|p| p.display_command.clone())
+                .unwrap_or_default();
+        }
+        std::thread::spawn(move || {
+            let progress_shared = Arc::clone(&shared);
+            let result =
+                export_with_progress(&project, preset, &output, font.as_deref(), &mut |p| {
+                    if let Ok(mut guard) = progress_shared.lock() {
+                        guard.progress = p as f32;
+                    }
+                });
+            if let Ok(mut guard) = shared.lock() {
+                guard.running = false;
+                guard.message = match result {
+                    Ok(plan) => {
+                        guard.progress = 1.0;
+                        guard.command = plan.display_command;
+                        format!("Export completato: {}", output.display())
+                    }
+                    Err(e) => format!("Export fallito: {e}"),
+                };
+            }
+        });
+    }
+}
+
+impl AssetBrowser {
+    /// Stato editor deterministico per lo screenshot CI: 2 clip con
+    /// trim dalla fixture, testo globale, audio separato, playhead a
+    /// 1 s (frame verde), anteprima caricata subito dal core.
+    fn setup_editor_visual(&mut self, ctx: &egui::Context) {
+        let video = self
+            .assets
+            .iter()
+            .find(|a| a.kind == core_project::AssetKind::Video)
+            .map(|a| a.path.clone());
+        let audio = self
+            .assets
+            .iter()
+            .find(|a| a.kind == core_project::AssetKind::Audio)
+            .map(|a| a.path.clone());
+        let Some(video) = video else {
+            eprintln!("visual-test: nessun video per l'editor");
+            std::process::exit(2);
+        };
+        let info = core_media::editor::clip_info(&video).unwrap_or_else(|e| {
+            eprintln!("visual-test: probe editor fallito: {e}");
+            std::process::exit(2);
+        });
+        let project = &mut self.editor.project;
+        project.clips.clear();
+        project
+            .add_clip(&video, info.duration_secs, info.has_audio)
+            .expect("clip editor 1");
+        project
+            .add_clip(&video, info.duration_secs, info.has_audio)
+            .expect("clip editor 2");
+        project.set_trim(0, 0.5, 2.5).expect("trim clip 1");
+        project.set_trim(1, 2.5, 4.5).expect("trim clip 2");
+        project.global_text = Some(TextOverlay {
+            text: "Ancora Media Suite".into(),
+            position: TextPosition::Bottom,
+            size_px: 72,
+            color_hex: "FFFFFF".into(),
+        });
+        if let Some(audio) = audio
+            && let Ok(audio_info) = core_media::editor::clip_info(&audio)
+        {
+            let _ = project.set_audio_track(&audio, audio_info.duration_secs);
+        }
+        self.editor.selected = 0;
+        self.editor.playhead_secs = 1.0;
+        self.editor.preview_override = None;
+        self.editor.preview_key.clear();
+        self.editor.status = "Timeline di prova: 2 clip con trim, testo e audio".into();
+        self.view = View::Editor;
+        self.editor.refresh_preview(ctx, true);
+    }
+
     /// Macchina a stati del test visivo, chiamata a ogni frame.
     fn drive_visual_test(&mut self, ctx: &egui::Context) {
         let Some(test) = &self.visual_test else {
@@ -801,9 +1535,15 @@ impl AssetBrowser {
         ctx.request_repaint_after(Duration::from_millis(50));
         let shared = Arc::clone(&test.shared);
         let out_dir = test.out_dir.clone();
-        let (grid_done, hover_done, player_done, error) = {
+        let (grid_done, hover_done, player_done, editor_done, error) = {
             let g = shared.lock().expect("mutex visual test");
-            (g.grid_done, g.hover_done, g.player_done, g.error.clone())
+            (
+                g.grid_done,
+                g.hover_done,
+                g.player_done,
+                g.editor_done,
+                g.error.clone(),
+            )
         };
         if let Some(e) = error {
             eprintln!("visual-test: {e}");
@@ -873,13 +1613,29 @@ impl AssetBrowser {
             }
             VisualStage::PlayerShot => {
                 if player_done {
+                    // Editor deterministico: 2 clip dalla fixture con
+                    // trim, testo globale, traccia audio, anteprima
+                    // frame reale, controlli export visibili.
+                    self.setup_editor_visual(ctx);
                     let test = self.visual_test.as_mut().expect("visual test presente");
-                    test.stage = VisualStage::Done;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    test.stage = VisualStage::EditorShot;
+                    test.frames_in_stage = 0;
                 } else if frames == VISUAL_SETTLE_FRAMES {
                     let path = out_dir.join("03-player.png");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
                         &shared, path, 2,
+                    )));
+                }
+            }
+            VisualStage::EditorShot => {
+                if editor_done {
+                    let test = self.visual_test.as_mut().expect("visual test presente");
+                    test.stage = VisualStage::Done;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if frames == VISUAL_SETTLE_FRAMES {
+                    let path = out_dir.join("04-editor.png");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
+                        &shared, path, 3,
                     )));
                 }
             }
@@ -994,6 +1750,20 @@ impl eframe::App for AssetBrowser {
                 {
                     self.view = View::Player;
                 }
+                let editor_label = if self.editor.project.clips.is_empty() {
+                    "Editor".to_string()
+                } else {
+                    format!("Editor ({})", self.editor.project.clips.len())
+                };
+                if ui
+                    .add(egui::Button::selectable(
+                        self.view == View::Editor,
+                        editor_label,
+                    ))
+                    .clicked()
+                {
+                    self.view = View::Editor;
+                }
                 ui.separator();
                 if ui
                     .add(egui::Button::new("Apri cartella...").min_size(egui::vec2(130.0, 32.0)))
@@ -1030,9 +1800,15 @@ impl eframe::App for AssetBrowser {
             ui.small("Trascina qui file o cartelle, oppure usa i pulsanti. Doppio click su video/audio: player integrato; su foto: app predefinita.");
         });
         let mut play_request: Option<usize> = None;
+        let mut timeline_request: Option<usize> = None;
+        let mut audio_request: Option<usize> = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if self.view == View::Player {
                 self.show_player(ui, &ctx);
+                return;
+            }
+            if self.view == View::Editor {
+                self.show_editor(ui, &ctx);
                 return;
             }
             if dragging {
@@ -1129,9 +1905,19 @@ impl eframe::App for AssetBrowser {
                                 if matches!(
                                     asset.kind,
                                     core_project::AssetKind::Video | core_project::AssetKind::Audio
-                                ) && ui.button("Riproduci").clicked()
-                                {
-                                    play_request = Some(i);
+                                ) {
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Riproduci").clicked() {
+                                            play_request = Some(i);
+                                        }
+                                        if asset.kind == core_project::AssetKind::Video {
+                                            if ui.button("Aggiungi a timeline").clicked() {
+                                                timeline_request = Some(i);
+                                            }
+                                        } else if ui.button("Audio editor").clicked() {
+                                            audio_request = Some(i);
+                                        }
+                                    });
                                 }
                             });
                             if (i + 1) % cols == 0 {
@@ -1149,6 +1935,18 @@ impl eframe::App for AssetBrowser {
         });
         if let Some(i) = play_request {
             self.open_player(&ctx, i, true, 0.0);
+        }
+        if let Some(i) = timeline_request
+            && let Some(asset) = self.assets.get(i)
+        {
+            let path = asset.path.clone();
+            self.add_to_timeline(&path);
+        }
+        if let Some(i) = audio_request
+            && let Some(asset) = self.assets.get(i)
+        {
+            let path = asset.path.clone();
+            self.set_editor_audio(&path);
         }
     }
 }

@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use core_media::player::{AudioTap, PlayerEngine, Playlist, SPEEDS, format_time};
 use core_media::scan::ScannedAsset;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
 
 /// Intervallo tra frame dell'hover-preview animata.
@@ -44,6 +46,7 @@ enum VisualStage {
     Scan,
     GridShot,
     HoverShot,
+    PlayerShot,
     Done,
 }
 
@@ -51,6 +54,7 @@ enum VisualStage {
 struct VisualShared {
     grid_done: bool,
     hover_done: bool,
+    player_done: bool,
     error: Option<String>,
 }
 
@@ -59,10 +63,11 @@ const VISUAL_TIMEOUT_SECS: u64 = 60;
 /// caricate in modo sincrono, bastano pochi pass per layout e upload GPU.
 const VISUAL_SETTLE_FRAMES: u32 = 10;
 
+/// kind: 0=griglia, 1=hover, 2=player.
 fn save_screenshot_png(
     shared: &Arc<Mutex<VisualShared>>,
     path: PathBuf,
-    is_hover: bool,
+    kind: u8,
 ) -> egui::ScreenshotCallback {
     let shared = Arc::clone(shared);
     egui::ScreenshotCallback::new(move |image| {
@@ -72,16 +77,31 @@ fn save_screenshot_png(
             .map_err(|e| format!("salvataggio {}: {e}", path.display()));
         let mut guard = shared.lock().expect("mutex visual test");
         match result {
-            Ok(()) => {
-                if is_hover {
-                    guard.hover_done = true;
-                } else {
-                    guard.grid_done = true;
-                }
-            }
+            Ok(()) => match kind {
+                1 => guard.hover_done = true,
+                2 => guard.player_done = true,
+                _ => guard.grid_done = true,
+            },
             Err(e) => guard.error = Some(e),
         }
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Library,
+    Player,
+}
+
+/// Stato UI del player: il motore e la logica stanno in core-media,
+/// qui solo texture, slider e navigazione.
+struct PlayerUi {
+    engine: PlayerEngine,
+    playlist: Playlist,
+    texture: Option<egui::TextureHandle>,
+    seek_value: f32,
+    seeking: bool,
+    error: String,
 }
 
 struct AssetBrowser {
@@ -99,6 +119,16 @@ struct AssetBrowser {
     tools_line: String,
     visual_test: Option<VisualTest>,
     pending_initial_scan: bool,
+    view: View,
+    player: Option<PlayerUi>,
+    /// Tap PCM condiviso col callback cpal (produttore: core).
+    audio_tap: AudioTap,
+    /// Stream cpal tenuto vivo; None = nessun device (CI, muto).
+    audio_stream: Option<cpal::Stream>,
+    audio_rate: u32,
+    audio_device_ok: bool,
+    audio_init_done: bool,
+    fullscreen: bool,
 }
 
 impl Default for AssetBrowser {
@@ -128,6 +158,14 @@ impl Default for AssetBrowser {
             tools_line,
             visual_test: None,
             pending_initial_scan: false,
+            view: View::Library,
+            player: None,
+            audio_tap: AudioTap::new(),
+            audio_stream: None,
+            audio_rate: 48_000,
+            audio_device_ok: false,
+            audio_init_done: false,
+            fullscreen: false,
         }
     }
 }
@@ -267,6 +305,490 @@ impl AssetBrowser {
 }
 
 impl AssetBrowser {
+    /// Inizializza l'output audio nativo una sola volta. Nessun device
+    /// (runner CI, VM senza scheda): audio_device_ok=false, il player
+    /// usa il wall clock in muto. Mai panic su device assente.
+    fn ensure_audio(&mut self) {
+        if self.audio_init_done {
+            return;
+        }
+        self.audio_init_done = true;
+        let host = cpal::default_host();
+        let Some(device) = host.default_output_device() else {
+            return;
+        };
+        // Config f32 preferita a 48 kHz; altrimenti il default del device
+        // se e' f32. Il core produce PCM alla frequenza scelta.
+        let chosen = device
+            .supported_output_configs()
+            .ok()
+            .and_then(|configs| {
+                let mut best: Option<cpal::SupportedStreamConfig> = None;
+                for range in configs {
+                    if range.sample_format() != cpal::SampleFormat::F32 {
+                        continue;
+                    }
+                    let rate =
+                        if range.min_sample_rate() <= 48_000 && 48_000 <= range.max_sample_rate() {
+                            48_000
+                        } else {
+                            range.max_sample_rate()
+                        };
+                    let cfg = range.with_sample_rate(rate);
+                    if best.is_none() || cfg.channels() == 2 {
+                        best = Some(cfg);
+                    }
+                    if cfg.channels() == 2 && rate == 48_000 {
+                        break;
+                    }
+                }
+                best
+            })
+            .or_else(|| {
+                device
+                    .default_output_config()
+                    .ok()
+                    .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+            });
+        let Some(config) = chosen else {
+            return;
+        };
+        let channels = config.channels() as usize;
+        let rate = config.sample_rate();
+        let tap = self.audio_tap.clone();
+        let stream = device.build_output_stream(
+            config.into(),
+            move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
+                tap.fill(data, channels);
+            },
+            |err| eprintln!("player: errore device audio: {err}"),
+            None,
+        );
+        match stream {
+            Ok(stream) => {
+                if stream.play().is_ok() {
+                    self.audio_rate = rate;
+                    self.audio_device_ok = true;
+                    self.audio_stream = Some(stream);
+                }
+            }
+            Err(e) => eprintln!("player: stream audio non creato: {e}"),
+        }
+    }
+
+    /// Apre il player sull'asset indicato: playlist = video/audio
+    /// correnti in griglia. `start_secs` > 0 con autoplay=false mostra
+    /// il frame fermo a quel timestamp (seek da fermo, test visivo).
+    fn open_player(
+        &mut self,
+        ctx: &egui::Context,
+        asset_index: usize,
+        autoplay: bool,
+        start_secs: f64,
+    ) {
+        if self.visual_test.is_none() {
+            self.ensure_audio();
+        }
+        let playable: Vec<(usize, PathBuf)> = self
+            .assets
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                matches!(
+                    a.kind,
+                    core_project::AssetKind::Video | core_project::AssetKind::Audio
+                )
+            })
+            .map(|(i, a)| (i, a.path.clone()))
+            .collect();
+        let Some(start) = playable.iter().position(|(i, _)| *i == asset_index) else {
+            return;
+        };
+        let playlist = Playlist::new(playable.into_iter().map(|(_, p)| p).collect(), start);
+        // Conserva volume/velocita'/muto del player precedente.
+        let (volume, speed, muted) = self
+            .player
+            .as_ref()
+            .map(|p| {
+                (
+                    p.engine.state.volume,
+                    p.engine.state.speed,
+                    p.engine.state.muted,
+                )
+            })
+            .unwrap_or((0.8, 1.0, false));
+        if let Some(old) = &mut self.player {
+            old.engine.pause();
+        }
+        let mut player = PlayerUi {
+            engine: PlayerEngine::new(
+                self.audio_tap.clone(),
+                self.audio_rate,
+                self.audio_device_ok,
+            ),
+            playlist,
+            texture: None,
+            seek_value: start_secs as f32,
+            seeking: false,
+            error: String::new(),
+        };
+        player.engine.state.volume = volume;
+        player.engine.state.muted = muted;
+        let _ = player.engine.state.set_speed(speed);
+        self.player = Some(player);
+        self.load_current(ctx, autoplay, start_secs);
+        self.view = View::Player;
+    }
+
+    /// Carica il brano corrente della playlist nel motore.
+    fn load_current(&mut self, ctx: &egui::Context, autoplay: bool, start_secs: f64) {
+        let Some(player) = &mut self.player else {
+            return;
+        };
+        let Some(path) = player.playlist.current().map(Path::to_path_buf) else {
+            return;
+        };
+        player.texture = None;
+        player.error.clear();
+        match player.engine.open(&path) {
+            Ok(_) => {
+                if start_secs > 0.0 {
+                    let _ = player.engine.seek_to(start_secs);
+                }
+                if autoplay {
+                    if let Err(e) = player.engine.play() {
+                        player.error = format!("Riproduzione non avviata: {e}");
+                    }
+                } else {
+                    Self::show_still(ctx, player);
+                }
+            }
+            Err(e) => player.error = format!("Apertura fallita: {e}"),
+        }
+    }
+
+    /// Frame fermo alla posizione corrente (pausa/seek da fermo).
+    fn show_still(ctx: &egui::Context, player: &mut PlayerUi) {
+        let pos = player.engine.position();
+        if let Some(frame) = player.engine.still_frame(pos) {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [frame.width as usize, frame.height as usize],
+                &frame.rgba,
+            );
+            match &mut player.texture {
+                Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                None => {
+                    player.texture =
+                        Some(ctx.load_texture("player-frame", image, egui::TextureOptions::LINEAR))
+                }
+            }
+        }
+    }
+
+    /// Avanza/retrocede in playlist e carica il brano.
+    fn playlist_step(&mut self, ctx: &egui::Context, forward: bool, autoplay: bool) {
+        let moved = match &mut self.player {
+            Some(player) => {
+                if forward {
+                    player.playlist.next_item().is_some()
+                } else {
+                    player.playlist.prev_item().is_some()
+                }
+            }
+            None => false,
+        };
+        if moved {
+            self.load_current(ctx, autoplay, 0.0);
+        }
+    }
+
+    /// Ogni frame in vista player: frame dovuto -> texture, fine brano
+    /// -> successivo in playlist, repaint a cadenza video.
+    fn drive_player(&mut self, ctx: &egui::Context) {
+        if self.view != View::Player {
+            return;
+        }
+        let ended = self.player.as_ref().is_some_and(|p| p.engine.ended());
+        if ended {
+            let has_next = self.player.as_ref().is_some_and(|p| p.playlist.has_next());
+            if has_next {
+                self.playlist_step(ctx, true, true);
+            } else if let Some(player) = &mut self.player {
+                player.engine.pause();
+                player.engine.state.position_secs = player.engine.state.duration_secs;
+            }
+            return;
+        }
+        if let Some(player) = &mut self.player {
+            if player.engine.state.playing {
+                ctx.request_repaint_after(Duration::from_millis(16));
+                if let Some(frame) = player.engine.poll_frame() {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [frame.width as usize, frame.height as usize],
+                        &frame.rgba,
+                    );
+                    match &mut player.texture {
+                        Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                        None => {
+                            player.texture = Some(ctx.load_texture(
+                                "player-frame",
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.fullscreen = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+    }
+
+    /// Scorciatoie player: spazio, frecce +-5 s, M muto, F fullscreen,
+    /// Esc esce da fullscreen o torna alla libreria.
+    fn player_keys(&mut self, ctx: &egui::Context) {
+        if self.view != View::Player || self.visual_test.is_some() {
+            return;
+        }
+        let (space, left, right, m, f, esc) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Space),
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::M),
+                i.key_pressed(egui::Key::F),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if esc {
+            if self.fullscreen {
+                self.set_fullscreen(ctx, false);
+            } else {
+                self.view = View::Library;
+            }
+            return;
+        }
+        if f {
+            let on = !self.fullscreen;
+            self.set_fullscreen(ctx, on);
+        }
+        if let Some(player) = &mut self.player {
+            if space {
+                if let Err(e) = player.engine.toggle() {
+                    player.error = format!("{e}");
+                } else if !player.engine.state.playing {
+                    Self::show_still(ctx, player);
+                }
+            }
+            if left {
+                let _ = player.engine.seek_by(-5.0);
+                if !player.engine.state.playing {
+                    Self::show_still(ctx, player);
+                }
+            }
+            if right {
+                let _ = player.engine.seek_by(5.0);
+                if !player.engine.state.playing {
+                    Self::show_still(ctx, player);
+                }
+            }
+            if m {
+                player.engine.toggle_muted();
+            }
+        }
+    }
+}
+
+impl AssetBrowser {
+    /// Vista player: video a tutto spazio disponibile, controlli sotto.
+    /// Solo presentazione: stato e processi stanno nel core.
+    fn show_player(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(player) = &mut self.player else {
+            ui.heading("Nessun media in riproduzione");
+            ui.label("Torna alla Libreria e premi Riproduci su un video o un audio.");
+            return;
+        };
+        let title = player
+            .playlist
+            .current()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.heading(&title);
+            ui.label(format!(
+                "({} di {})",
+                player.playlist.index() + 1,
+                player.playlist.len()
+            ));
+        });
+        if !player.error.is_empty() {
+            ui.colored_label(egui::Color32::LIGHT_RED, &player.error);
+        }
+        // Area video: spazio residuo meno i controlli (~150 px).
+        let avail = ui.available_size();
+        let video_h = (avail.y - 150.0).max(120.0);
+        let is_video = player.engine.info().is_some_and(|i| i.has_video);
+        ui.allocate_ui_with_layout(
+            egui::vec2(avail.x, video_h),
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+            |ui| {
+                if is_video {
+                    if let Some(tex) = &player.texture {
+                        let [tw, th] = tex.resolution();
+                        let scale = (avail.x / tw as f32).min(video_h / th as f32);
+                        let size = egui::vec2(tw as f32 * scale, th as f32 * scale);
+                        ui.add(egui::Image::new((tex.id(), size)));
+                    } else {
+                        ui.label("Caricamento frame...");
+                    }
+                } else {
+                    ui.heading("Audio");
+                    ui.label(&title);
+                }
+            },
+        );
+
+        let duration = player.engine.state.duration_secs;
+        let position = player.engine.position();
+        if !player.seeking {
+            player.seek_value = position as f32;
+        }
+        let row_w = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.label(format_time(position));
+            let slider_w = (row_w - 90.0).max(120.0);
+            let resp = ui.add_sized(
+                [slider_w, 20.0],
+                egui::Slider::new(&mut player.seek_value, 0.0..=(duration as f32).max(0.1))
+                    .show_value(false),
+            );
+            if resp.drag_started() {
+                player.seeking = true;
+            }
+            if resp.drag_stopped() || resp.clicked() {
+                player.seeking = false;
+                let target = player.seek_value as f64;
+                let _ = player.engine.seek_to(target);
+                if !player.engine.state.playing {
+                    Self::show_still(ctx, player);
+                }
+            }
+            ui.label(format_time(duration));
+        });
+
+        let mut step: Option<bool> = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    player.playlist.has_prev(),
+                    egui::Button::new("|< Precedente"),
+                )
+                .clicked()
+            {
+                step = Some(false);
+            }
+            let label = if player.engine.state.playing {
+                "Pausa"
+            } else {
+                "Riproduci"
+            };
+            if ui
+                .add(egui::Button::new(label).min_size(egui::vec2(110.0, 32.0)))
+                .clicked()
+            {
+                if let Err(e) = player.engine.toggle() {
+                    player.error = format!("{e}");
+                } else if !player.engine.state.playing {
+                    Self::show_still(ctx, player);
+                }
+            }
+            if ui
+                .add_enabled(
+                    player.playlist.has_next(),
+                    egui::Button::new("Successivo >|"),
+                )
+                .clicked()
+            {
+                step = Some(true);
+            }
+            ui.separator();
+            ui.label("Volume");
+            let mut volume = player.engine.state.volume;
+            if ui
+                .add_sized(
+                    [100.0, 20.0],
+                    egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false),
+                )
+                .changed()
+            {
+                player.engine.set_volume(volume);
+            }
+            let mute_label = if player.engine.state.muted {
+                "Riattiva audio"
+            } else {
+                "Muto"
+            };
+            if ui.button(mute_label).clicked() {
+                player.engine.toggle_muted();
+            }
+            ui.separator();
+            ui.label("Velocita'");
+            for speed in SPEEDS {
+                let selected = (player.engine.state.speed - speed).abs() < f64::EPSILON;
+                if ui.selectable_label(selected, format!("{speed}x")).clicked() {
+                    let _ = player.engine.set_speed(speed);
+                }
+            }
+            ui.separator();
+            let fs_label = if self.fullscreen {
+                "Esci da schermo intero"
+            } else {
+                "Schermo intero"
+            };
+            if ui.button(fs_label).clicked() {
+                let on = !self.fullscreen;
+                self.fullscreen = on;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+            }
+        });
+        // Riga di stato onesta: clock, fps, risoluzione frame.
+        let info_line = match player.engine.info() {
+            Some(info) => {
+                let (w, h) = info.frame_dims();
+                let clock = if player.engine.audio_clock() {
+                    "audio nativo, clock campioni"
+                } else if info.has_audio {
+                    "nessun device audio: muto, clock di sistema"
+                } else {
+                    "nessuna traccia audio, clock di sistema"
+                };
+                if info.has_video {
+                    format!(
+                        "Frame {w}x{h} a {:.0} fps max (pipe FFmpeg) | {clock}",
+                        info.output_fps()
+                    )
+                } else {
+                    clock.to_string()
+                }
+            }
+            None => String::new(),
+        };
+        ui.small(info_line);
+        ui.small(
+            "Spazio: play/pausa | Frecce: +-5 s | M: muto | F: schermo intero | Esc: indietro",
+        );
+        if let Some(forward) = step {
+            let autoplay = self.player.as_ref().is_some_and(|p| p.engine.state.playing);
+            self.playlist_step(ctx, forward, autoplay);
+        }
+    }
+}
+
+impl AssetBrowser {
     /// Macchina a stati del test visivo, chiamata a ogni frame.
     fn drive_visual_test(&mut self, ctx: &egui::Context) {
         let Some(test) = &self.visual_test else {
@@ -279,9 +801,9 @@ impl AssetBrowser {
         ctx.request_repaint_after(Duration::from_millis(50));
         let shared = Arc::clone(&test.shared);
         let out_dir = test.out_dir.clone();
-        let (grid_done, hover_done, error) = {
+        let (grid_done, hover_done, player_done, error) = {
             let g = shared.lock().expect("mutex visual test");
-            (g.grid_done, g.hover_done, g.error.clone())
+            (g.grid_done, g.hover_done, g.player_done, g.error.clone())
         };
         if let Some(e) = error {
             eprintln!("visual-test: {e}");
@@ -319,19 +841,45 @@ impl AssetBrowser {
                 } else if frames == VISUAL_SETTLE_FRAMES {
                     let path = out_dir.join("01-grid.png");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
-                        &shared, path, false,
+                        &shared, path, 0,
                     )));
                 }
             }
             VisualStage::HoverShot => {
                 if hover_done {
+                    // Player deterministico: primo video in pausa a 3,5 s
+                    // (segmento giallo della fixture), frame reale dal
+                    // sidecar, nessun device audio coinvolto.
+                    let first_video = self
+                        .assets
+                        .iter()
+                        .position(|a| a.kind == core_project::AssetKind::Video);
+                    match first_video {
+                        Some(i) => self.open_player(ctx, i, false, 3.5),
+                        None => {
+                            eprintln!("visual-test: nessun video per il player");
+                            std::process::exit(2);
+                        }
+                    }
+                    let test = self.visual_test.as_mut().expect("visual test presente");
+                    test.stage = VisualStage::PlayerShot;
+                    test.frames_in_stage = 0;
+                } else if frames == VISUAL_SETTLE_FRAMES {
+                    let path = out_dir.join("02-hover.png");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
+                        &shared, path, 1,
+                    )));
+                }
+            }
+            VisualStage::PlayerShot => {
+                if player_done {
                     let test = self.visual_test.as_mut().expect("visual test presente");
                     test.stage = VisualStage::Done;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else if frames == VISUAL_SETTLE_FRAMES {
-                    let path = out_dir.join("02-hover.png");
+                    let path = out_dir.join("03-player.png");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(save_screenshot_png(
-                        &shared, path, true,
+                        &shared, path, 2,
                     )));
                 }
             }
@@ -408,6 +956,8 @@ impl eframe::App for AssetBrowser {
             self.scan(&ctx);
         }
         self.drive_visual_test(&ctx);
+        self.drive_player(&ctx);
+        self.player_keys(&ctx);
         self.ensure_hover_strip(&ctx);
         let now = ctx.input(|i| i.time);
         if self.hovered.is_some() {
@@ -429,6 +979,22 @@ impl eframe::App for AssetBrowser {
         egui::Panel::top("bar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Ancora Media Suite");
+                if ui
+                    .selectable_label(self.view == View::Library, "Libreria")
+                    .clicked()
+                {
+                    self.view = View::Library;
+                }
+                if ui
+                    .add_enabled(
+                        self.player.is_some(),
+                        egui::Button::selectable(self.view == View::Player, "Player"),
+                    )
+                    .clicked()
+                {
+                    self.view = View::Player;
+                }
+                ui.separator();
                 if ui
                     .add(egui::Button::new("Apri cartella...").min_size(egui::vec2(130.0, 32.0)))
                     .clicked()
@@ -461,9 +1027,14 @@ impl eframe::App for AssetBrowser {
             }
             ui.label(&self.status);
             ui.small(&self.tools_line);
-            ui.small("Trascina qui file o cartelle, oppure usa i pulsanti. Doppio click su una scheda: apri con l'app predefinita.");
+            ui.small("Trascina qui file o cartelle, oppure usa i pulsanti. Doppio click su video/audio: player integrato; su foto: app predefinita.");
         });
+        let mut play_request: Option<usize> = None;
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.view == View::Player {
+                self.show_player(ui, &ctx);
+                return;
+            }
             if dragging {
                 ui.heading("Rilascia per aggiungere file o cartelle");
             }
@@ -531,7 +1102,15 @@ impl eframe::App for AssetBrowser {
                                     }
                                 };
                                 if response.double_clicked() {
-                                    open_with_default_app(&asset.path);
+                                    if matches!(
+                                        asset.kind,
+                                        core_project::AssetKind::Video
+                                            | core_project::AssetKind::Audio
+                                    ) {
+                                        play_request = Some(i);
+                                    } else {
+                                        open_with_default_app(&asset.path);
+                                    }
                                 }
                                 if response.hovered() {
                                     hovered_now = Some(i);
@@ -547,6 +1126,13 @@ impl eframe::App for AssetBrowser {
                                     asset.kind,
                                     asset.size_bytes as f64 / 1_000_000.0
                                 ));
+                                if matches!(
+                                    asset.kind,
+                                    core_project::AssetKind::Video | core_project::AssetKind::Audio
+                                ) && ui.button("Riproduci").clicked()
+                                {
+                                    play_request = Some(i);
+                                }
                             });
                             if (i + 1) % cols == 0 {
                                 ui.end_row();
@@ -561,6 +1147,9 @@ impl eframe::App for AssetBrowser {
                     });
             });
         });
+        if let Some(i) = play_request {
+            self.open_player(&ctx, i, true, 0.0);
+        }
     }
 }
 

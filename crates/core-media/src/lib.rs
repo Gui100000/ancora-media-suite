@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 pub mod convert;
 pub mod metafix;
+pub mod player;
 pub mod preset;
 pub mod scan;
 pub mod thumb;
@@ -23,6 +24,8 @@ pub enum MediaError {
     Parse(#[from] serde_json::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("player: {0}")]
+    Player(String),
     #[error("preset non valido: {0}")]
     InvalidPreset(String),
 }

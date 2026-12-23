@@ -17,3 +17,8 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 # Selettori nativi cartella/file (Esplora file su Windows). Verificato
 # 2026-12-23: MIT, 859 stelle, nato 2020-10-10, v0.18.0 2026-11-07.
 rfd = "=0.18.0"
+# Output audio nativo (WASAPI/ALSA/CoreAudio). Verificato 2026-12-23 su
+# crates.io/GitHub: Apache-2.0, repo nato 2014-12-11, 4070 stelle,
+# v0.18.2 del 2026-08-16. Solo app-desktop: il core resta senza
+# dipendenze desktop (Android). Dettaglio in docs/verification.md.
+cpal = "=0.18.2"

@@ -6,7 +6,7 @@ fallisce se lo screenshot e' piccolo, quasi monocromatico (schermo
 nero/bianco), senza colori saturi (miniatura video assente) o se
 griglia e hover sono identici (hover-preview non cambiata).
 
-Uso: verify_screenshot.py <01-grid.png> <02-hover.png>
+Uso: verify_screenshot.py <01-grid.png> <02-hover.png> [03-player.png]
 """
 import struct
 import sys
@@ -86,6 +86,25 @@ def main():
     total = len(range(0, len(a), bpp * 7))
     print(f"pixel diversi griglia vs hover: {diff}/{total} = {diff / total:.2%}")
     assert diff / total > 0.001, "hover identico alla griglia: frame non cambiato"
+    if len(sys.argv) > 3:
+        # Player in pausa su frame colorato: molta piu' area satura
+        # della griglia (frame grande al centro) e diverso dalla griglia.
+        player = stats(sys.argv[3])
+        _, _, bpp_p, px = player
+        saturated = total_p = 0
+        for i in range(0, len(px), bpp_p * 7):
+            r, g, b = px[i], px[i + 1], px[i + 2]
+            if max(r, g, b) - min(r, g, b) > 120:
+                saturated += 1
+            total_p += 1
+        frac = saturated / total_p
+        print(f"player: pixel saturi={frac:.2%} (frame colorato atteso > 5%)")
+        assert frac > 0.05, "player: frame colorato assente o troppo piccolo"
+        assert player[:3] == grid[:3], "dimensioni player/griglia diverse"
+        diff_p = sum(1 for i in range(0, len(a), bpp * 7)
+                     if a[i:i + 3] != px[i:i + 3])
+        print(f"pixel diversi griglia vs player: {diff_p / total:.2%}")
+        assert diff_p / total > 0.05, "player identico alla griglia: vista non aperta"
     print("verifica screenshot OK")
 
 

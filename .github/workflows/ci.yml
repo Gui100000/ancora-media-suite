@@ -27,6 +27,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: "rustfmt, clippy" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: ALSA dev per cpal (solo Linux; Windows usa WASAPI)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev pkg-config
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -97,7 +100,7 @@ jobs:
           $proc = Start-Process -FilePath target/debug/app-desktop.exe -ArgumentList '--folder','visual-fixture','--screenshot-dir','visual-out' -PassThru -NoNewWindow
           if (-not $proc.WaitForExit(120000)) { $proc.Kill(); throw 'timeout screenshot 120s' }
           if ($proc.ExitCode -ne 0) { throw "app-desktop exit $($proc.ExitCode)" }
-          python scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png
+          python scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png visual-out/03-player.png
           if ($LASTEXITCODE -ne 0) { throw 'verifica screenshot fallita' }
       - name: Subsystem PE (GUI senza console, CLI con console) e test OS reale
         shell: pwsh
@@ -131,14 +134,14 @@ jobs:
       - name: Xvfb e FFmpeg
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb ffmpeg libgl1-mesa-dri libxkbcommon-x11-0
+          sudo apt-get install -y -qq xvfb ffmpeg libgl1-mesa-dri libxkbcommon-x11-0 libasound2-dev pkg-config
       - run: cargo build -p app-desktop
       - name: Fixture sintetica e screenshot
         run: |
           python3 scripts/visual_fixture.py visual-fixture
           timeout 120 xvfb-run -a -s "-screen 0 1280x800x24" \
             ./target/debug/app-desktop --folder visual-fixture --screenshot-dir visual-out
-          python3 scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png
+          python3 scripts/verify_screenshot.py visual-out/01-grid.png visual-out/02-hover.png visual-out/03-player.png
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

@@ -12,7 +12,10 @@ test visivo deterministica:
 2. dopo 10 frame di assestamento cattura `01-grid.png`;
 3. forza lo stato hover sul primo video con frame strip avanzato
    (1,9 s simulati = frame al 75%) e cattura `02-hover.png`;
-4. chiude con codice 0. Errore o timeout 60 s: codice 2, mai appesa.
+4. apre il player sul primo video in pausa a 3,5 s (segmento giallo,
+   frame reale dal sidecar FFmpeg, nessun device audio coinvolto) e
+   cattura `03-player.png`;
+5. chiude con codice 0. Errore o timeout 60 s: codice 2, mai appesa.
 
 La cattura è `egui::ViewportCommand::Screenshot` (eframe 0.38.1, backend
 glow): legge il framebuffer reale dell'app, non lo schermo del sistema
@@ -26,7 +29,9 @@ giallo, distinguibili a occhio e via script.
 `scripts/verify_screenshot.py` (solo stdlib) fallisce il job se uno
 screenshot è sotto 1000x600, quasi monocromatico (schermo nero/bianco),
 senza colori saturi (miniatura assente) o se hover e griglia sono
-identici (hover-preview non cambiata).
+identici (hover-preview non cambiata). Con il terzo argomento verifica
+anche il player: area satura > 5% (frame colorato grande) e diverso
+dalla griglia.
 
 ## Dove guardare
 

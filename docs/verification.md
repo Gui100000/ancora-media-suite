@@ -118,3 +118,17 @@ Adottati senza dipendenze: screenshot OS PowerShell/System.Drawing
 (CopyFromScreen, API Microsoft), input user32 mouse_event/SendInput,
 enumerazione finestre per assenza console, verifica subsystem PE
 (scripts/check_pe_subsystem.py). Dettaglio in docs/visual-testing.md.
+
+## Player Stadio 1 (2026-12-23)
+Verifica su fonti primarie (API crates.io + GitHub) il 2026-12-23:
+| Candidato | Link | Nato | Stelle | Licenza | Ultimo rilascio | Verdetto |
+|---|---|---|---|---|---|---|
+| cpal | https://github.com/RustAudio/cpal | 2014-12-11 | 4.070 | Apache-2.0 | 0.18.2, 2026-08-16 (crates.io, MSRV 1.85, 36,4M download) | ADOTTATO =0.18.2 solo in app-desktop: WASAPI/ALSA/CoreAudio diretti, clock dai campioni consumati |
+| rodio | https://github.com/RustAudio/rodio | — | — | MIT OR Apache-2.0 | — | Non adottato: clock/buffer meno diretti, decode comunque via sidecar |
+| Symphonia | https://github.com/pdeljanov/Symphonia | — | — | MPL-2.0 | — | Esclusa: licenza non nella allowlist del progetto |
+| kira / SDL2 / miniaudio-binding | — | — | — | varie | — | Esclusi: scope, peso o licenze |
+Video e decode audio: FFmpeg sidecar gia' pinnato (nessuna nuova
+dipendenza, nessun linking GPL). Su Linux cpal richiede libasound2-dev
+a build-time (job CI aggiornati); a runtime senza device audio il
+player degrada a wall clock in muto, dichiarato in UI. Architettura in
+docs/adr/0003-player-sidecar-cpal.md, limiti in docs/player.md.
